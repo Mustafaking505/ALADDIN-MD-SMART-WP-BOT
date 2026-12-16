@@ -1,0 +1,6 @@
+{
+  "name": "ALADDIN MD𝟽𝟿",
+  "description": "Advanced public WhatsApp bot and control console by MUSTAFA KING featuring AI tools, media processing, Islamic utilities, games, and WhatsApp Business Cloud API integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
