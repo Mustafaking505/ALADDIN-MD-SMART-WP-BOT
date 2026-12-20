@@ -1,5 +1,5 @@
 import express from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import multer from "multer";
 import { execFile } from "node:child_process";
 import os from "node:os";
