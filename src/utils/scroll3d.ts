@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 
 /**
- * Lightweight zero-hang scroll tracker:
- * 1) Updates --scroll-progress on :root using rAF throttling.
- * 2) Reveals .scroll-3d-section smoothly without expensive subtree MutationObservers.
+ * High-FPS compositor-only 3D scroll engine:
+ * 1) Updates --scroll-y and --scroll-progress on :root via requestAnimationFrame.
+ * 2) Observes .scroll-3d-section elements and toggles .is-in-view smoothly as user scrolls.
  */
 export function useGlobalScroll3D(viewKey: string): void {
   useEffect(() => {
@@ -18,6 +18,7 @@ export function useGlobalScroll3D(viewKey: string): void {
         document.documentElement.scrollHeight - window.innerHeight
       );
       const progress = Math.min(1, Math.max(0, scrollY / docHeight));
+      root.style.setProperty("--scroll-y", `${scrollY.toFixed(1)}px`);
       root.style.setProperty("--scroll-progress", progress.toFixed(4));
     };
 
@@ -36,31 +37,42 @@ export function useGlobalScroll3D(viewKey: string): void {
         for (const entry of entries) {
           if (entry.isIntersecting) {
             entry.target.classList.add("is-in-view");
-            observer.unobserve(entry.target);
           }
         }
       },
-      { threshold: 0.01, rootMargin: "120px 0px" }
+      { threshold: 0.06, rootMargin: "40px 0px -20px 0px" }
     );
 
-    const revealTimer = window.setTimeout(() => {
-      const nodes = document.querySelectorAll<HTMLElement>(".scroll-3d-section");
+    let scanRaf = 0;
+    const scanTargets = () => {
+      scanRaf = 0;
+      const nodes = document.querySelectorAll<HTMLElement>(".scroll-3d-section:not(.is-in-view)");
       nodes.forEach((el) => {
         const rect = el.getBoundingClientRect();
-        if (rect.top < window.innerHeight + 120) {
+        if (rect.top < window.innerHeight * 0.96) {
           el.classList.add("is-in-view");
         } else {
           observer.observe(el);
         }
       });
-    }, 16);
+    };
+
+    const initTimer = window.setTimeout(scanTargets, 24);
+    const mutationObserver = new MutationObserver(() => {
+      if (!scanRaf) {
+        scanRaf = window.requestAnimationFrame(scanTargets);
+      }
+    });
+    mutationObserver.observe(document.body, { childList: true, subtree: true });
 
     return () => {
-      window.clearTimeout(revealTimer);
+      window.clearTimeout(initTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (scanRaf) window.cancelAnimationFrame(scanRaf);
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
       observer.disconnect();
+      mutationObserver.disconnect();
     };
   }, [viewKey]);
 }
@@ -72,9 +84,9 @@ export function handle3DTiltMove(e: React.MouseEvent<HTMLElement>) {
   if (!rect.width || !rect.height) return;
   const x = (e.clientX - rect.left) / rect.width - 0.5;
   const y = (e.clientY - rect.top) / rect.height - 0.5;
-  el.style.setProperty("--rx", `${(-y * 5.5).toFixed(2)}deg`);
-  el.style.setProperty("--ry", `${(x * 6.5).toFixed(2)}deg`);
-  el.style.setProperty("--tz", "4px");
+  el.style.setProperty("--rx", `${(-y * 10.5).toFixed(2)}deg`);
+  el.style.setProperty("--ry", `${(x * 11.5).toFixed(2)}deg`);
+  el.style.setProperty("--tz", "12px");
 }
 
 export function handle3DTiltLeave(e: React.MouseEvent<HTMLElement>) {

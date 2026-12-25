@@ -237,70 +237,34 @@ export async function transcribeAudioStt(
   return "No speech detected in audio.";
 }
 
-import {
-  freeTranslateEnglishToRomanEnglish,
-  freeTranslateRomanToEnglish,
-  looksLikeRomanUrduAlready,
-} from "./freeTranslate.ts";
-
-let geminiTranslateCooldownUntil = 0;
-
 export async function translateRomanToEnglish(text: string): Promise<string> {
   const clean = text.trim().slice(0, 2000);
-  if (!clean) return "";
-
-  if (ENV.GEMINI_API_KEY && Date.now() >= geminiTranslateCooldownUntil) {
-    try {
-      return await generateAiText(
-        `Convert the following Roman English / Roman Urdu text into clean, natural, fluent English. Preserve the exact meaning, emotion, and tone.\n\nInput:\n${clean}`,
-        "You are an expert bilingual translator specializing in Roman Urdu / Roman English to natural modern English. Output ONLY the clean English translation (plus 1 short alternative phrasing only if the input is ambiguous). Do not add lecturing or extra filler.",
-        true
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/429|resource_exhausted|quota|rate limit/i.test(msg)) {
-        geminiTranslateCooldownUntil = Date.now() + 5 * 60_000;
-      }
-      // Seamlessly fall back to 100% free unlimited engine
-    }
-  }
-
-  return await freeTranslateRomanToEnglish(clean);
+  return generateAiText(
+    `Convert the following Roman English / Roman Urdu text into clean, natural, fluent English. Preserve the exact meaning, emotion, and tone.\n\nInput:\n${clean}`,
+    "You are an expert bilingual translator specializing in Roman Urdu / Roman English to natural modern English. Output ONLY the clean English translation (plus 1 short alternative phrasing only if the input is ambiguous). Do not add lecturing or extra filler.",
+    true
+  );
 }
 
 export async function translateEnglishToRomanEnglish(text: string): Promise<string | null> {
   const clean = text.trim().slice(0, 1800);
   if (!clean) return null;
-  if (looksLikeRomanUrduAlready(clean)) return null;
-
-  if (ENV.GEMINI_API_KEY && Date.now() >= geminiTranslateCooldownUntil) {
-    try {
-      const out = await generateAiText(
-        `Message:\n"""\n${clean}\n"""`,
-        [
-          "You are an automatic English -> Roman English (Roman Urdu) chat translator for WhatsApp users in Pakistan/India.",
-          "Rules:",
-          "1. First inspect whether the message is genuinely written in English.",
-          "2. If the message is ALREADY in Roman Urdu / Roman Hindi, Urdu script, another language, gibberish, emoji-only, or a bot command, reply strictly with ONLY the exact token: NOT_ENGLISH",
-          "3. If the message IS in English, translate it into very clear, natural, everyday Roman English (Roman Urdu) using Latin script (for example: 'Aap kaise ho? Mujhe kal 5 baje se pehle report bhej dein'). Keep it concise and easy to read. Output ONLY the Roman English translation.",
-        ].join("\n"),
-        true
-      );
-      const trimmed = out.trim();
-      if (!trimmed || /^NOT_ENGLISH$/i.test(trimmed) || trimmed.includes("NOT_ENGLISH")) {
-        return null;
-      }
-      return trimmed;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/429|resource_exhausted|quota|rate limit/i.test(msg)) {
-        geminiTranslateCooldownUntil = Date.now() + 5 * 60_000;
-      }
-      // Seamlessly fall back to 100% free unlimited engine
-    }
+  const out = await generateAiText(
+    `Message:\n"""\n${clean}\n"""`,
+    [
+      "You are an automatic English -> Roman English (Roman Urdu) chat translator for WhatsApp users in Pakistan/India.",
+      "Rules:",
+      "1. First inspect whether the message is genuinely written in English.",
+      "2. If the message is ALREADY in Roman Urdu / Roman Hindi, Urdu script, another language, gibberish, emoji-only, or a bot command, reply strictly with ONLY the exact token: NOT_ENGLISH",
+      "3. If the message IS in English, translate it into very clear, natural, everyday Roman English (Roman Urdu) using Latin script (for example: 'Aap kaise ho? Mujhe kal 5 baje se pehle report bhej dein'). Keep it concise and easy to read. Output ONLY the Roman English translation.",
+    ].join("\n"),
+    true
+  );
+  const trimmed = out.trim();
+  if (!trimmed || /^NOT_ENGLISH$/i.test(trimmed) || trimmed.includes("NOT_ENGLISH")) {
+    return null;
   }
-
-  return await freeTranslateEnglishToRomanEnglish(clean);
+  return trimmed;
 }
 
 export function formatGeminiError(err: unknown): string {

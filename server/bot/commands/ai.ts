@@ -1,6 +1,5 @@
 import { invalidateSettingsCache, setSetting } from "../../db/client.ts";
 import { generateFreeAiImage } from "../../services/freeImageGen.ts";
-import { freeTranslateText } from "../../services/freeTranslate.ts";
 import {
   formatGeminiError,
   generateAiImage,
@@ -171,136 +170,15 @@ export async function handleAiCommand(
     };
   }
 
-  // 100% Free Forever Unlimited Translators (.translate / .trans / .transrn) — ZERO daily AI quota
-  if (ctx.command === "translate") {
-    const p = ctx.settings.prefix || ".";
-    const raw = (ctx.rawArgs || "").trim();
-    const pipeParts = raw.split("|");
-    const targetLang = pipeParts.length > 1 ? pipeParts[0].trim() : "Urdu";
-    const textToTranslate = (
-      pipeParts.length > 1 ? pipeParts.slice(1).join("|").trim() : raw || ctx.quotedText || ""
-    ).trim();
-
-    if (!textToTranslate) {
-      return {
-        category: "AI",
-        status: "error",
-        reply: [
-          `🌐 *Free Unlimited Translator (${p}translate)*`,
-          `• Usage: \`${p}translate <language> | <text>\``,
-          `• Or reply to any message: \`${p}translate Urdu\``,
-          `• Example: \`${p}translate Urdu | Welcome to Aladdin Bot\``,
-          `• Roman → English: \`${p}trans <text>\` | English → Roman: \`${p}transrn <text>\``,
-        ].join("\n"),
-      };
-    }
-
-    try {
-      const targetCodeLabel = pipeParts.length > 1 ? targetLang : /[\u0600-\u06FF]/.test(textToTranslate) ? "English" : "Urdu";
-      const result = await freeTranslateText(textToTranslate, targetCodeLabel);
-      return {
-        category: "AI",
-        reply: [
-          `🌐 *ᴛʀᴀɴsʟᴀᴛɪᴏɴ (${targetCodeLabel.toUpperCase()})*`,
-          ``,
-          result.translated,
-          result.transliteration ? `\n🔤 *Roman / Pronunciation:*\n${result.transliteration}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      };
-    } catch (err) {
-      return {
-        category: "AI",
-        status: "error",
-        reply: `⚠️ Translator error: ${err instanceof Error ? err.message : "Retry in a moment"}`,
-      };
-    }
-  }
-
-  if (ctx.command === "trans") {
-    const p = ctx.settings.prefix || ".";
-    const sourceText = (ctx.rawArgs || ctx.quotedText || "").trim();
-    if (!sourceText) {
-      return {
-        category: "AI",
-        status: "error",
-        reply: [
-          `🔤 *Roman English → English Converter (${p}trans)*`,
-          `• Usage: \`${p}trans <Roman English text>\``,
-          `• Or reply to any chat message with \`${p}trans\``,
-          `• Example: \`${p}trans mujhe kal subah office jaldi jana hai\``,
-        ].join("\n"),
-      };
-    }
-    try {
-      const english = await translateRomanToEnglish(sourceText);
-      return {
-        category: "AI",
-        reply: [
-          `🔤 *ʀᴏᴍᴀɴ ᴇɴɢʟɪsʜ → ᴇɴɢʟɪsʜ*`,
-          ``,
-          `💬 *Roman Input:*`,
-          sourceText.slice(0, 600),
-          ``,
-          `✨ *Natural English:*`,
-          english,
-        ].join("\n"),
-      };
-    } catch (err) {
-      return {
-        category: "AI",
-        status: "error",
-        reply: `⚠️ Translation error: ${err instanceof Error ? err.message : "Try again"}`,
-      };
-    }
-  }
-
-  if (ctx.command === "transrn") {
-    const p = ctx.settings.prefix || ".";
-    const sourceText = (ctx.rawArgs || ctx.quotedText || "").trim();
-    if (!sourceText) {
-      return {
-        category: "AI",
-        status: "error",
-        reply: [
-          `💬 *English → Roman English Converter (${p}transrn)*`,
-          `• Usage: \`${p}transrn <English text>\` (or reply to any English message with \`${p}transrn\`)`,
-          `• Auto mode for all chats: \`${p}translatern on\``,
-        ].join("\n"),
-      };
-    }
-    try {
-      const roman =
-        (await translateEnglishToRomanEnglish(sourceText)) ||
-        "Yeh message pehle se hi Roman Urdu / non-English lag raha hai.";
-      return {
-        category: "AI",
-        reply: [
-          `💬 *ᴇɴɢʟɪsʜ → ʀᴏᴍᴀɴ ᴇɴɢʟɪsʜ*`,
-          ``,
-          `📝 *English Input:*`,
-          sourceText.slice(0, 600),
-          ``,
-          `✨ *Roman English:*`,
-          roman,
-        ].join("\n"),
-      };
-    } catch (err) {
-      return {
-        category: "AI",
-        status: "error",
-        reply: `⚠️ Translation error: ${err instanceof Error ? err.message : "Try again"}`,
-      };
-    }
-  }
-
   const aiCommands = new Set([
     "ai",
     "gemini",
     "ask",
     "imagine",
     "logo",
+    "translate",
+    "trans",
+    "transrn",
     "summarize",
     "caption",
     "story",
@@ -366,6 +244,86 @@ export async function handleAiCommand(
         category: "AI",
         isAiChatReply: true,
         reply: `${reply}\n\n_Quota remaining today: ${quota.remaining}_`,
+      };
+    }
+
+    if (ctx.command === "translate") {
+      if (!ctx.rawArgs) {
+        return {
+          category: "AI",
+          status: "error",
+          reply: `Usage: ${ctx.settings.prefix || "."}translate <target language> | <text>\nExample: .translate Urdu | Welcome to Aladdin Bot`,
+        };
+      }
+      const [targetLang, ...rest] = ctx.rawArgs.split("|");
+      const textToTranslate = rest.length > 0 ? rest.join("|").trim() : ctx.rawArgs;
+      const target = rest.length > 0 ? targetLang.trim() : "English and Urdu";
+      const reply = await generateAiText(
+        `Translate the following text accurately into ${target}. Preserve tone and meaning:\n\n${textToTranslate}`,
+        "You are a precise multilingual translator fluent in English, Urdu, Roman Urdu, Arabic, and major world languages.",
+        true
+      );
+      return { category: "AI", reply };
+    }
+
+    if (ctx.command === "trans") {
+      const p = ctx.settings.prefix || ".";
+      const sourceText = (ctx.rawArgs || ctx.quotedText || "").trim();
+      if (!sourceText) {
+        return {
+          category: "AI",
+          status: "error",
+          reply: [
+            `🔤 *Roman English → English Converter (${p}trans)*`,
+            `• Usage: \`${p}trans <Roman English text>\``,
+            `• Or reply to any chat message with \`${p}trans\``,
+            `• Example: \`${p}trans mujhe kal subah office jaldi jana hai isliye meeting shaam ko rakh lete hain\``,
+          ].join("\n"),
+        };
+      }
+      const english = await translateRomanToEnglish(sourceText);
+      return {
+        category: "AI",
+        reply: [
+          `🔤 *ʀᴏᴍᴀɴ ᴇɴɢʟɪsʜ → ᴇɴɢʟɪsʜ*`,
+          ``,
+          `💬 *Roman Input:*`,
+          sourceText.slice(0, 600),
+          ``,
+          `✨ *Natural English:*`,
+          english,
+        ].join("\n"),
+      };
+    }
+
+    if (ctx.command === "transrn") {
+      const p = ctx.settings.prefix || ".";
+      const sourceText = (ctx.rawArgs || ctx.quotedText || "").trim();
+      if (!sourceText) {
+        return {
+          category: "AI",
+          status: "error",
+          reply: [
+            `💬 *English → Roman English Converter (${p}transrn)*`,
+            `• Usage: \`${p}transrn <English text>\` (or reply to any English message with \`${p}transrn\`)`,
+            `• Auto mode for all chats: \`${p}translatern on\``,
+          ].join("\n"),
+        };
+      }
+      const roman =
+        (await translateEnglishToRomanEnglish(sourceText)) ||
+        "Yeh message pehle se hi Roman Urdu / non-English lag raha hai.";
+      return {
+        category: "AI",
+        reply: [
+          `💬 *ᴇɴɢʟɪsʜ → ʀᴏᴍᴀɴ ᴇɴɢʟɪsʜ*`,
+          ``,
+          `📝 *English Input:*`,
+          sourceText.slice(0, 600),
+          ``,
+          `✨ *Roman English:*`,
+          roman,
+        ].join("\n"),
       };
     }
 

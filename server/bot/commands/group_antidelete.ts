@@ -9,13 +9,6 @@ import {
   normalizeWaPairingPhone,
 } from "../../services/whatsappMd.ts";
 import { setAfkCacheEntry } from "../engine.ts";
-import {
-  isSessionAutoReactEnabled,
-  isSessionAutoReadEnabled,
-  isSessionAutoTypingEnabled,
-  isSessionPublicModeEnabled,
-  normalizeSessionPhoneKey,
-} from "../sessionSecurity.ts";
 import type { BotLanguage, CommandContext, CommandResult } from "../types.ts";
 import { isPrivileged, normalizePhone } from "../users.ts";
 
@@ -103,111 +96,29 @@ export async function handleGroupAndAntiDeleteCommand(
   }
 
   // =========================================================================
-  // PUBLIC / PRIVATE MODE (.publicmode / .public on | off | status) — Per-User Isolated
+  // AUTO-REACT COMMAND (.autoreact on | off | status)
   // =========================================================================
-  if (
-    command === "public" ||
-    command === "publicmode" ||
-    command === "private" ||
-    command === "privatemode" ||
-    command === "self" ||
-    command === "selfmode"
-  ) {
-    const rawArg = rawArgs.trim().toLowerCase();
-    const rawTarget = ctx.sessionOwnerPhone || (ctx.channel === "simulator" ? user.phone : "");
-    const targetSessionPhone = normalizeSessionPhoneKey(rawTarget);
-    const settingKey = targetSessionPhone ? `public_session:${targetSessionPhone}` : "public_mode";
-    const currentlyPublic = isSessionPublicModeEnabled(settings, targetSessionPhone);
-
-    if (!rawArg || rawArg === "status") {
-      return {
-        category: "Privacy & Anti-Delete",
-        reply: [
-          `🔒 *Per-User Bot Access Mode (${prefix}publicmode)*`,
-          `• Account: *+${targetSessionPhone || normalizeWaPairingPhone(user.phone)}*`,
-          `• Current Mode: *${currentlyPublic ? "PUBLIC 🌐 (Sab Use Kar Sakte Hain)" : "PRIVATE 🔒 (Sirf Aap Khud Use Kar Sakte Hain)"}*`,
-          ``,
-          `📌 *Commands:*`,
-          `• \`${prefix}publicmode on\` — Koi bhi user aapke bot ke public commands use kar sakega`,
-          `• \`${prefix}publicmode off\` — Sirf aap khud apna bot use kar sakenge (baki sab blocked)`,
-        ].join("\n"),
-      };
-    }
-
-    const isOwnAccount =
-      Boolean(ctx.isSessionHost) ||
-      ctx.channel === "simulator" ||
-      isPrivileged(user, ctx.isAdminSession);
-
-    if (!isOwnAccount) {
-      return {
-        category: "Privacy & Anti-Delete",
-        status: "error",
-        reply:
-          "⛔ Only the connected WhatsApp account holder can change `.publicmode on/off` for their own bot.",
-      };
-    }
-
-    const parsedToggle = parseToggle(rawArg);
-    if (parsedToggle === null) {
-      return {
-        category: "Privacy & Anti-Delete",
-        status: "error",
-        reply: `Usage: ${prefix}publicmode <on | off | status>`,
-      };
-    }
-
-    const isPrivateAlias =
-      command === "private" || command === "privatemode" || command === "self" || command === "selfmode";
-    const nextPublic = isPrivateAlias ? parsedToggle === 0 : parsedToggle === 1;
-
-    await setSetting(settingKey, nextPublic ? "true" : "false");
-    return {
-      category: "Privacy & Anti-Delete",
-      reply: nextPublic
-        ? `🌐 *PUBLIC MODE ENABLED (+${targetSessionPhone || "Global"})*\n• Ab doosre users bhi aapke WhatsApp bot ke allowed commands (e.g. \`.menu\`, \`.song\`, \`.down\`) use kar sakte hain.\n• Security shield active: aapki apni settings aur personal tools sirf aapke control mein rahenge.`
-        : `🔒 *PRIVATE MODE ENABLED (${prefix}publicmode off)*\n• Account: *+${targetSessionPhone || "Global"}*\n• Ab **SIRF AAP** apna bot use kar sakte hain — kisi aur user ke command ya message par aapka bot reply nahi karega.`,
-    };
-  }
-
-  // =========================================================================
-  // AUTO-REACT COMMAND (.autoreaction / .autoreact on | off | status)
-  // =========================================================================
-  if (command === "autoreact" || command === "autoreaction" || command === "reactbot") {
+  if (command === "autoreact" || command === "reactbot") {
     const arg = rawArgs.trim().toLowerCase();
-    const rawTarget = ctx.sessionOwnerPhone || (ctx.channel === "simulator" ? user.phone : "");
-    const targetSessionPhone = normalizeSessionPhoneKey(rawTarget);
-    const settingKey =
-      targetSessionPhone && ctx.channel !== "simulator"
-        ? `autoreact_session:${targetSessionPhone}`
-        : targetSessionPhone && ctx.sessionOwnerPhone
-        ? `autoreact_session:${targetSessionPhone}`
-        : "autoreact_enabled";
-    const currentlyOn = isSessionAutoReactEnabled(settings, targetSessionPhone);
+    const currentlyOn = settings.autoreact_enabled === "true";
 
     if (!arg || arg === "status") {
       return {
         category: "Automation",
         reply: [
-          `⚡ *Auto-Reaction Status (${prefix}autoreaction)*`,
-          `• Account: *+${targetSessionPhone || normalizeWaPairingPhone(user.phone)}*`,
-          `• Status: *${currentlyOn ? "ON ✅" : "OFF ⚪"}*`,
-          `• Mode: On hone par chats mein jisse baat kar rahe ho uske **har aane wale message** aur bot replies par automatic emoji react karta hai!`,
-          `• Usage: \`${prefix}autoreaction on\` | \`${prefix}autoreaction off\``,
+          `🤖 *Bot Auto-React Status*`,
+          `• Status: *${currentlyOn ? "ON" : "OFF"}*`,
+          `• Mode: Har bot message par alag alag emoji reaction (sirf bot ke messages par react hota hai)`,
+          `• Usage: \`${prefix}autoreact on\` | \`${prefix}autoreact off\``,
         ].join("\n"),
       };
     }
 
-    const isOwnAccount =
-      Boolean(ctx.isSessionHost) ||
-      ctx.channel === "simulator" ||
-      isPrivileged(user, ctx.isAdminSession);
-
-    if (!isOwnAccount && !canModerate) {
+    if (!canModerate) {
       return {
         category: "Automation",
         status: "error",
-        reply: "⛔ Only the connected WhatsApp account holder or Owner can toggle Auto-Reaction.",
+        reply: "⛔ Bot Owner, Session Host, or Group Admin permission required to toggle Auto-React.",
       };
     }
 
@@ -216,83 +127,17 @@ export async function handleGroupAndAntiDeleteCommand(
       return {
         category: "Automation",
         status: "error",
-        reply: `Usage: ${prefix}autoreaction <on | off | status>`,
+        reply: `Usage: ${prefix}autoreact <on | off | status>`,
       };
     }
 
-    await setSetting(settingKey, val === 1 ? "true" : "false");
+    await setSetting("autoreact_enabled", val === 1 ? "true" : "false");
     return {
       category: "Automation",
       reply:
         val === 1
-          ? `⚡ *Auto-Reaction ENABLED (+${targetSessionPhone || "Global"})*\n• Ab chats mein jisse baat ho rahi hai uske **har aane wale message** aur bot replies par automatically alag-alag emojis react honge.`
-          : `⚪ *Auto-Reaction DISABLED (+${targetSessionPhone || "Global"})*\n• Ab chats mein auto emoji reactions band kar diye gaye hain.`,
-    };
-  }
-
-  // =========================================================================
-  // AUTO-READ COMMAND (.autoread / .seen on | off | status)
-  // =========================================================================
-  if (command === "autoread" || command === "seen" || command === "readreceipt") {
-    const arg = rawArgs.trim().toLowerCase();
-    const rawTarget = ctx.sessionOwnerPhone || (ctx.channel === "simulator" ? user.phone : "");
-    const targetSessionPhone = normalizeSessionPhoneKey(rawTarget);
-    const settingKey = targetSessionPhone ? `autoread_session:${targetSessionPhone}` : "autoread_enabled";
-    const currentlyOn = isSessionAutoReadEnabled(settings, targetSessionPhone);
-
-    if (!arg || arg === "status") {
-      return {
-        category: "Automation",
-        reply: [
-          `👁️ *Auto-Read Status (${prefix}autoread)*`,
-          `• Account: *+${targetSessionPhone || normalizeWaPairingPhone(user.phone)}*`,
-          `• Status: *${currentlyOn ? "ON ✅" : "OFF ⚪"}*`,
-          `• Mode: On hone par aane wale incoming messages automatically **Seen (Blue Ticks)** ho jayenge!`,
-          `• Usage: \`${prefix}autoread on\` | \`${prefix}autoread off\``,
-        ].join("\n"),
-      };
-    }
-    const val = parseToggle(arg);
-    if (val === null) {
-      return { category: "Automation", status: "error", reply: `Usage: ${prefix}autoread <on | off | status>` };
-    }
-    await setSetting(settingKey, val === 1 ? "true" : "false");
-    return {
-      category: "Automation",
-      reply: val === 1 ? `👁️ *Auto-Read ENABLED* (Incoming chats will show blue ticks automatically)` : `⚪ *Auto-Read DISABLED*`,
-    };
-  }
-
-  // =========================================================================
-  // AUTO-TYPING COMMAND (.autotyping / .typing on | off | status)
-  // =========================================================================
-  if (command === "autotyping" || command === "typing" || command === "composing") {
-    const arg = rawArgs.trim().toLowerCase();
-    const rawTarget = ctx.sessionOwnerPhone || (ctx.channel === "simulator" ? user.phone : "");
-    const targetSessionPhone = normalizeSessionPhoneKey(rawTarget);
-    const settingKey = targetSessionPhone ? `autotyping_session:${targetSessionPhone}` : "autotyping_enabled";
-    const currentlyOn = isSessionAutoTypingEnabled(settings, targetSessionPhone);
-
-    if (!arg || arg === "status") {
-      return {
-        category: "Automation",
-        reply: [
-          `⌨️ *Auto-Typing Status (${prefix}autotyping)*`,
-          `• Account: *+${targetSessionPhone || normalizeWaPairingPhone(user.phone)}*`,
-          `• Status: *${currentlyOn ? "ON ✅" : "OFF ⚪"}*`,
-          `• Mode: On hone par incoming messages aane par bot automatically **Typing... (Composing)** show karega!`,
-          `• Usage: \`${prefix}autotyping on\` | \`${prefix}autotyping off\``,
-        ].join("\n"),
-      };
-    }
-    const val = parseToggle(arg);
-    if (val === null) {
-      return { category: "Automation", status: "error", reply: `Usage: ${prefix}autotyping <on | off | status>` };
-    }
-    await setSetting(settingKey, val === 1 ? "true" : "false");
-    return {
-      category: "Automation",
-      reply: val === 1 ? `⌨️ *Auto-Typing ENABLED* (Chats will show 'typing...' presence)` : `⚪ *Auto-Typing DISABLED*`,
+          ? `🤖 *Auto-React ENABLED*\n• Ab bot ke har reply/message par automatically alag alag emojis react honge (sirf bot ke messages par).`
+          : `🤖 *Auto-React DISABLED*\n• Bot ab apne messages par auto-react nahi karega.`,
     };
   }
 

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   BookOpen,
   CheckCircle2,
   Code2,
@@ -13,7 +15,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  Server,
   Shield,
   ShieldAlert,
   Trash2,
@@ -21,7 +22,6 @@ import {
   Upload,
   UserPlus,
   Edit3,
-  Zap,
 } from "lucide-react";
 import type {
   AdminDashboardData,
@@ -32,7 +32,8 @@ import type {
   BotUserRow,
   CustomCommandRow,
   GroupPolicyRow,
-  ServerProfileItem,
+  NotificationRow,
+  ReconnectionEventRow,
   UserRole,
 } from "../types/bot";
 import { AuthGate } from "./AuthGate";
@@ -55,7 +56,6 @@ interface AdminDashboardViewProps {
 }
 
 const DEFAULT_TEAM79_STARTER = `━「 👑 {bot_smallcaps} ━╮
-┃ 💎 ᴏᴡɴᴇʀ  : ʟᴀɪʙᴀ ǫᴜᴇᴇɴ
 ┃ 💎 ᴏᴡɴᴇʀ  : ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ
 ┃ 🪐 ᴛᴇᴀᴍ   : 𝟳𝗧𝟵 🚩
 ┃ ⚡ ᴘʀᴇғɪx : {prefix}
@@ -106,7 +106,19 @@ const DEFAULT_TEAM79_STARTER = `━「 👑 {bot_smallcaps} ━╮
 💀💫
 🔗 {channel}
 
-ᴘʀᴏᴠɪᴅᴇ ʙʏ ʟᴀɪʙᴀ ᴏ̨ᴜᴇᴇɴ & ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`;
+ᴘʀᴏᴠɪᴅᴇ ʙʏ ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`;
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const buf = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buf);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   auth,
@@ -190,14 +202,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [waLockPassInput, setWaLockPassInput] = useState("");
   const [waLockSaving, setWaLockSaving] = useState(false);
 
-  // 5 Core + 2 Turbo Speed Server Switcher State (Owner Passcode Only)
-  const [serverProfiles, setServerProfiles] = useState<ServerProfileItem[]>([]);
-  const [testingServers, setTestingServers] = useState(false);
-  const [switchingServerId, setSwitchingServerId] = useState<string | null>(null);
-
-  // Bot ZIP Upload & Live Activation State
-  const [importingBotZip, setImportingBotZip] = useState(false);
-  const [botZipReport, setBotZipReport] = useState("");
+  // Real-Time Notifications, Web Push & Auto-Reconnect State
+  const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [pushCount, setPushCount] = useState(0);
+  const [realtimeClients, setRealtimeClients] = useState(0);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushPerm, setPushPerm] = useState<string>(() =>
+    typeof window !== "undefined" && "Notification" in window
+      ? Notification.permission
+      : "unsupported"
+  );
+  const [reconnections, setReconnections] = useState<ReconnectionEventRow[]>([]);
 
   const authHeaders = useCallback(
     () => ({
@@ -207,12 +224,47 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     [auth.token]
   );
 
+  const loadNotificationsAndPush = useCallback(async () => {
+    if (!auth.token) return;
+    const headers = { Authorization: `Bearer ${auth.token}` };
+    try {
+      const [notifRes, vapidRes, reconRes] = await Promise.all([
+        fetch("/api/admin/notifications?limit=30", { headers }),
+        fetch("/api/admin/push/vapid-public-key", { headers }),
+        fetch("/api/admin/reconnections", { headers }),
+      ]);
+      if (notifRes.ok) {
+        const nj = await notifRes.json();
+        setNotifications(nj.notifications || []);
+        setUnreadCount(Number(nj.unreadCount || 0));
+        setRealtimeClients(Number(nj.realtimeClients || 0));
+      }
+      if (vapidRes.ok) {
+        const vj = await vapidRes.json();
+        setPushCount(Number(vj.subscriptionCount || 0));
+        setRealtimeClients(Number(vj.realtimeClients || 0));
+      }
+      if (reconRes.ok) {
+        const rj = await reconRes.json();
+        setReconnections(rj.events || []);
+      }
+      if (typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window) {
+        const reg = await navigator.serviceWorker.getRegistration("/sw.js").catch(() => undefined);
+        const sub = await reg?.pushManager.getSubscription().catch(() => null);
+        setPushSubscribed(Boolean(sub));
+        if ("Notification" in window) setPushPerm(Notification.permission);
+      }
+    } catch {
+      // Non-fatal notification polling error
+    }
+  }, [auth.token]);
+
   const loadAll = useCallback(async () => {
     if (!auth.token) return;
     setLoading(true);
     try {
       const headers = { Authorization: `Bearer ${auth.token}` };
-      const [dashRes, usersRes, groupsRes, antiDelRes, cmdRes, arRes, bcRes, diagRes, waLockRes, srvRes] = await Promise.all([
+      const [dashRes, usersRes, groupsRes, antiDelRes, cmdRes, arRes, bcRes, diagRes, waLockRes] = await Promise.all([
         fetch("/api/admin/dashboard", { headers }),
         fetch("/api/admin/users", { headers }),
         fetch("/api/admin/groups", { headers }),
@@ -222,7 +274,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         fetch("/api/admin/broadcasts", { headers }),
         fetch("/api/admin/diagnostics", { headers }),
         fetch("/api/admin/wa-connect-lock", { headers }),
-        fetch("/api/admin/servers", { headers }),
       ]);
 
       if (dashRes.status === 401) {
@@ -230,7 +281,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         return;
       }
 
-      const [dashJson, usersJson, groupsJson, antiDelJson, cmdJson, arJson, bcJson, diagJson, waLockJson, srvJson] = await Promise.all([
+      const [dashJson, usersJson, groupsJson, antiDelJson, cmdJson, arJson, bcJson, diagJson, waLockJson] = await Promise.all([
         dashRes.json(),
         usersRes.json(),
         groupsRes.json(),
@@ -240,7 +291,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         bcRes.json(),
         diagRes.ok ? diagRes.json() : Promise.resolve(null),
         waLockRes.ok ? waLockRes.json() : Promise.resolve(null),
-        srvRes.ok ? srvRes.json() : Promise.resolve(null),
       ]);
 
       setData(dashJson);
@@ -255,26 +305,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       if (waLockJson && typeof waLockJson.enabled === "boolean") {
         setWaLockEnabled(waLockJson.enabled);
       }
-      if (srvJson && Array.isArray(srvJson.profiles)) {
-        setServerProfiles((prev) => {
-          const prevMap = new Map<string, ServerProfileItem>(prev.map((p) => [p.id, p]));
-          return (srvJson.profiles as ServerProfileItem[]).map((p) => ({
-            ...p,
-            latencyMs: prevMap.get(p.id)?.latencyMs,
-            reachable: prevMap.get(p.id)?.reachable,
-          }));
-        });
-      }
+      void loadNotificationsAndPush();
     } catch {
       setBanner("Failed to fetch admin telemetry.");
     } finally {
       setLoading(false);
     }
-  }, [auth.token, onAuthExpired]);
+  }, [auth.token, onAuthExpired, loadNotificationsAndPush]);
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    const onRealtime = (e: Event) => {
+      const detail = (e as CustomEvent<{ type?: string }>).detail;
+      if (
+        detail?.type === "notification:created" ||
+        detail?.type === "settings:updated" ||
+        detail?.type === "wa:session"
+      ) {
+        void loadNotificationsAndPush();
+      }
+    };
+    window.addEventListener("aladdin:realtime", onRealtime);
+    return () => window.removeEventListener("aladdin:realtime", onRealtime);
+  }, [loadNotificationsAndPush]);
 
   if (!auth.token) {
     return <AuthGate onAuthenticated={onAuthenticated} />;
@@ -576,45 +632,120 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     );
   }
 
-  async function handleBenchmarkServers() {
-    setTestingServers(true);
+  async function handleEnablePushNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setBanner("Browser does not support Service Worker Web Push notifications.");
+      return;
+    }
+    setPushBusy(true);
     try {
-      const res = await fetch("/api/admin/servers/benchmark", {
+      const permission = await Notification.requestPermission();
+      setPushPerm(permission);
+      if (permission !== "granted") {
+        setBanner("Notification permission was not granted by the browser.");
+        return;
+      }
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+
+      const keyRes = await fetch("/api/admin/push/vapid-public-key", {
+        headers: { Authorization: `Bearer ${auth.token || ""}` },
+      });
+      const keyJson = await keyRes.json();
+      if (!keyRes.ok || !keyJson.publicKey) {
+        setBanner(keyJson.error || "Could not load server VAPID public key.");
+        return;
+      }
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyJson.publicKey),
+        });
+      }
+      const subJson = sub.toJSON();
+      const saveRes = await fetch("/api/admin/push/subscribe", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          endpoint: subJson.endpoint,
+          keys: subJson.keys,
+        }),
+      });
+      const saveOut = await saveRes.json();
+      if (saveRes.ok) {
+        setPushSubscribed(true);
+        setPushCount(Number(saveOut.subscriptionCount || 1));
+        setBanner("Web Push notifications enabled! Background alerts are now active where supported by your browser.");
+      } else {
+        setBanner(saveOut.error || "Failed to register push subscription.");
+      }
+    } catch (err) {
+      setBanner(err instanceof Error ? err.message : "Failed to enable push notifications.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleDisablePushNotifications() {
+    setPushBusy(true);
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+        const sub = await reg?.pushManager.getSubscription();
+        if (sub) {
+          await fetch("/api/admin/push/unsubscribe", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          }).catch(() => {});
+          await sub.unsubscribe().catch(() => {});
+        }
+      }
+      setPushSubscribed(false);
+      await loadNotificationsAndPush();
+      setBanner("Web Push notifications disabled for this browser.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleSendTestPush() {
+    setPushBusy(true);
+    try {
+      const res = await fetch("/api/admin/notifications/test", {
         method: "POST",
         headers: authHeaders(),
       });
       const out = await res.json();
-      if (res.ok && Array.isArray(out.benchmarks)) {
-        const map = new Map<string, { latencyMs: number; reachable: boolean }>(
-          out.benchmarks.map((b: { id: string; latencyMs: number; reachable: boolean }) => [
-            b.id,
-            { latencyMs: b.latencyMs, reachable: b.reachable },
-          ])
+      if (res.ok) {
+        setBanner(
+          `Test notification emitted (WebSocket + ${out.pushSent || 0}/${out.totalSubscriptions || 0} Web Push subscribers).`
         );
-        setServerProfiles((prev) =>
-          prev.map((p) => ({
-            ...p,
-            latencyMs: map.get(p.id)?.latencyMs ?? p.latencyMs,
-            reachable: map.get(p.id)?.reachable ?? p.reachable,
-          }))
-        );
-        setBanner("Live speed test completed for all 5 Core + 2 Turbo servers!");
+        await loadNotificationsAndPush();
+      } else {
+        setBanner(out.error || "Failed to send test notification.");
       }
     } finally {
-      setTestingServers(false);
+      setPushBusy(false);
     }
   }
 
-  async function handleSelectServerProfile(profile: ServerProfileItem) {
-    setSwitchingServerId(profile.id);
-    try {
-      await saveSettingsPayload(
-        { active_server_profile: profile.id },
-        `Switched LIVE to ${profile.name} (${profile.speedRating})!`
-      );
-    } finally {
-      setSwitchingServerId(null);
-    }
+  async function handleMarkAllRead() {
+    await fetch("/api/admin/notifications/read", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({}),
+    }).catch(() => {});
+    await loadNotificationsAndPush();
+  }
+
+  async function handleClearNotifications() {
+    await fetch("/api/admin/notifications", {
+      method: "DELETE",
+      headers: authHeaders(),
+    }).catch(() => {});
+    await loadNotificationsAndPush();
   }
 
   async function handleUploadBotImage(e: React.ChangeEvent<HTMLInputElement>) {
@@ -795,46 +926,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       loadAll();
     } else {
       setBanner("Invalid backup JSON.");
-    }
-  }
-
-  async function handleImportBotZipFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !auth.token) return;
-    if (!file.name.toLowerCase().endsWith(".zip")) {
-      setBotZipReport("Please select a valid .zip bot archive file.");
-      return;
-    }
-    setImportingBotZip(true);
-    setBotZipReport("");
-    setBanner("");
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const res = await fetch("/api/admin/import-bot-zip", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${auth.token}` },
-        body: formData,
-      });
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const errMsg = out.error || "Failed to deploy uploaded bot ZIP.";
-        setBotZipReport(errMsg);
-        setBanner(errMsg);
-        return;
-      }
-      const msg =
-        out.message ||
-        `Bot ZIP activated (${out.filesRestored || 0} files, ${out.commandsRestored || 0} commands).`;
-      setBotZipReport(msg);
-      setBanner(msg);
-      loadAll();
-      onOverviewRefresh?.();
-    } catch {
-      setBotZipReport("Network error while uploading bot ZIP archive.");
-    } finally {
-      setImportingBotZip(false);
     }
   }
 
@@ -1289,14 +1380,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 />
               </label>
               <label className="flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
-                <span>Auto-Reaction (Every Chat Msg &amp; Reply)</span>
+                <span>Bot Auto-React</span>
                 <input
                   type="checkbox"
                   checked={settingsDraft.autoreact_enabled === "true"}
                   onChange={(e) =>
                     saveSettingsPayload(
                       { autoreact_enabled: e.target.checked ? "true" : "false" },
-                      `Auto-Reaction ${e.target.checked ? "enabled" : "disabled"}.`
+                      `Bot Auto-React ${e.target.checked ? "enabled" : "disabled"}.`
                     )
                   }
                   className="accent-amber-500"
@@ -2672,103 +2763,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </form>
             </div>
 
-            {/* 5 Full-Speed Core Servers + 2 Extra High-Speed Turbo Servers Switcher (Passcode Protected) */}
-            <div className="p-6 rounded-2xl glass-panel space-y-4 border-emerald-400/25">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-semibold text-white flex items-center gap-2">
-                    <Server className="w-4 h-4 text-emerald-300" />
-                    High-Speed Server &amp; Turbo Boost Switcher (5 + 2)
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    5 Full-Speed Core Servers + 2 Ultra-Fast Parallel Turbo Boost nodes. Only visible inside Owner Passcode settings.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleBenchmarkServers}
-                  disabled={testingServers}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl btn-3d-obsidian text-xs font-medium text-emerald-200 hover:text-white cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${testingServers ? "animate-spin" : ""}`} />
-                  {testingServers ? "Testing..." : "Test Live Speed"}
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {serverProfiles.map((srv) => {
-                  const isActive =
-                    (settingsDraft.active_server_profile || "core_sg_7t9") === srv.id;
-                  const isTurbo = srv.tier === "turbo";
-                  return (
-                    <div
-                      key={srv.id}
-                      className={`p-3 rounded-xl transition-all border ${
-                        isActive
-                          ? "bg-emerald-500/15 border-emerald-400/60"
-                          : isTurbo
-                          ? "bg-amber-500/5 border-amber-400/25"
-                          : "glass-card-3d border-white/10"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-white">
-                            {isTurbo && <Zap className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
-                            <span>{srv.name}</span>
-                            <span
-                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
-                                isTurbo
-                                  ? "bg-amber-400/20 text-amber-200"
-                                  : "bg-emerald-500/15 text-emerald-300"
-                              }`}
-                            >
-                              {isTurbo ? "TURBO BOOST" : "FULL SPEED"}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">
-                            {srv.region} · {srv.speedRating} · KeepAlive {Math.round(srv.keepAliveIntervalMs / 1000)}s
-                            {typeof srv.latencyMs === "number" && (
-                              <span
-                                className={`ml-2 font-mono ${
-                                  srv.reachable ? "text-emerald-300" : "text-amber-300"
-                                }`}
-                              >
-                                ({srv.latencyMs} ms)
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-slate-300/90 mt-1 leading-snug">
-                            {srv.description}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={isActive || switchingServerId === srv.id}
-                          onClick={() => handleSelectServerProfile(srv)}
-                          className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                            isActive
-                              ? "bg-emerald-500/25 text-emerald-200 cursor-default"
-                              : isTurbo
-                              ? "glass-cta-btn text-white"
-                              : "btn-3d-obsidian text-slate-200 hover:text-white"
-                          }`}
-                        >
-                          {isActive
-                            ? "Active"
-                            : switchingServerId === srv.id
-                            ? "Switching..."
-                            : isTurbo
-                            ? "Boost Live"
-                            : "Select"}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
             <div className="p-6 rounded-2xl glass-panel space-y-3">
               <h3 className="text-base font-semibold text-white">API Environment Status</h3>
               <p className="text-xs text-slate-400">
@@ -2802,30 +2796,176 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </div>
             </div>
 
-            <div className="p-6 rounded-2xl glass-panel space-y-3 border-emerald-400/35">
-              <h3 className="text-base font-semibold text-white">Upload &amp; Run Bot (.ZIP Archive)</h3>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Upload a saved <code className="text-emerald-300">aladdin-md79-bot.zip</code> archive
-                to restore bot code, assets, settings, or commands and immediately reload active WhatsApp sessions. Server keys, WhatsApp logins, and databases stay safely preserved.
-              </p>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl glass-cta-btn text-xs font-semibold text-white cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  {importingBotZip ? "Deploying & Starting Bot..." : "Upload Bot ZIP & Run"}
-                  <input
-                    type="file"
-                    accept=".zip,application/zip,application/x-zip-compressed"
-                    disabled={importingBotZip}
-                    onChange={handleImportBotZipFile}
-                    className="hidden"
-                  />
-                </label>
+            {/* Real-Time & Web Push Notifications Panel */}
+            <div className="p-6 rounded-2xl glass-panel space-y-4 border-emerald-400/25">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-semibold text-white flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-emerald-300" />
+                  Real-Time &amp; Web Push Alerts
+                </h3>
+                <span className="text-[11px] font-mono text-emerald-300">
+                  WS: {realtimeClients} · Push: {pushCount}
+                </span>
               </div>
-              {botZipReport && (
-                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-xs text-emerald-200 leading-relaxed">
-                  {botZipReport}
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Receive live WebSocket alerts when the dashboard is open, and background Web Push notifications on supported browsers even when closed.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {pushSubscribed ? (
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={handleDisablePushNotifications}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-danger text-xs font-semibold text-red-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <BellOff className="w-3.5 h-3.5" />
+                    Disable Browser Push
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={handleEnablePushNotifications}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl glass-cta-btn text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                    {pushBusy ? "Enabling..." : "Enable Browser Push"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={pushBusy}
+                  onClick={handleSendTestPush}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl glass-card-3d text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5 text-emerald-300" />
+                  Test Alert
+                </button>
+                <span className="text-[11px] font-mono text-slate-400">
+                  Permission: <strong className="text-slate-200">{pushPerm}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                {[
+                  ["push_notify_connection", "Connect / Reconnect"],
+                  ["push_notify_errors", "Bot & Socket Errors"],
+                  ["push_notify_commands", "Command Alerts"],
+                  ["push_notify_messages", "Incoming Messages"],
+                ].map(([key, label]) => {
+                  const checked = settingsDraft[key] === "true";
+                  return (
+                    <label
+                      key={key}
+                      className="flex items-center gap-2 p-2 rounded-xl glass-card-3d cursor-pointer text-slate-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const nextVal = e.target.checked ? "true" : "false";
+                          setSettingsDraft((s) => ({ ...s, [key]: nextVal }));
+                          void saveSettingsPayload(
+                            { [key]: nextVal },
+                            `${label} push preference updated.`
+                          );
+                        }}
+                        className="accent-emerald-400"
+                      />
+                      <span className="truncate">{label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-white/10">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-200">
+                    Notification History ({unreadCount} unread)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleMarkAllRead}
+                      className="text-[11px] text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                    >
+                      Mark Read
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearNotifications}
+                      className="text-[11px] text-slate-400 hover:text-red-300 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
                 </div>
-              )}
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                  {notifications.length === 0 ? (
+                    <div className="text-[11px] text-slate-500 py-2">
+                      No notifications recorded yet.
+                    </div>
+                  ) : (
+                    notifications.slice(0, 12).map((n) => (
+                      <div
+                        key={n.id}
+                        className={`p-2.5 rounded-xl glass-card-3d text-xs border ${
+                          n.read ? "border-white/5 opacity-75" : "border-emerald-400/25"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-white truncate">{n.title}</span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {n.createdAt.slice(11, 19)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5 line-clamp-2">
+                          {n.body}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Auto-Reconnect Health & Events */}
+            <div className="p-6 rounded-2xl glass-panel space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-semibold text-white">Auto-Reconnect History</h3>
+                <button
+                  type="button"
+                  onClick={() => void loadNotificationsAndPush()}
+                  className="text-xs text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                >
+                  Refresh
+                </button>
+              </div>
+              <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                {reconnections.length === 0 ? (
+                  <div className="text-xs text-slate-500">
+                    No disconnect or reconnect events logged yet.
+                  </div>
+                ) : (
+                  reconnections.slice(0, 10).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex items-center justify-between gap-2 p-2 rounded-xl glass-card-3d text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-semibold text-emerald-300">
+                          {ev.event_type}
+                        </span>{" "}
+                        <span className="text-slate-300 truncate">{ev.reason || ev.session_id}</span>
+                      </div>
+                      <span className="font-mono text-slate-400 shrink-0">
+                        #{ev.attempt} · {ev.created_at.slice(11, 19)}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
 
             <div className="p-6 rounded-2xl glass-panel space-y-3">

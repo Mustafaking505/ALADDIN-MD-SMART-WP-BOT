@@ -19,24 +19,27 @@ import { handleMediaCommand } from "./commands/media.ts";
 import { handleMegaHeavy40Command } from "./commands/mega_heavy40.ts";
 import { handleMusicCommand } from "./commands/music.ts";
 import { handleSocialCommand } from "./commands/social.ts";
+import { handleSettingsMasterCommand } from "./commands/settings_master.ts";
 import { handleSystemCommand, toSmallCaps } from "./commands/system.ts";
 import { handleUltraPro20Command } from "./commands/ultra_pro20.ts";
 import {
   handleOwnerCommand,
   handleVipAndAutomationCommand,
 } from "./commands/vip_automation.ts";
+import { notifyEvent } from "../services/notificationService.ts";
 import type {
   BotLanguage,
   CommandAttachment,
   CommandContext,
   CommandResult,
 } from "./types.ts";
-import { isSessionPublicModeEnabled } from "./sessionSecurity.ts";
 import {
   awardUserProgress,
   detectLanguage,
   getOrCreateUser,
   isPrivileged,
+  isSudoPhone,
+  normalizePhone,
 } from "./users.ts";
 
 export interface IncomingMessageInput {
@@ -83,12 +86,32 @@ interface CachedCustomCmd {
 
 let customCmdCache: Map<string, CachedCustomCmd> | null = null;
 let customCmdCacheAt = 0;
+let autoReplyCache: Array<{ keyword: string; response: string; match_type: string }> | null = null;
+let autoReplyCacheAt = 0;
 let afkCache: Map<string, { reason: string; since: string }> | null = null;
+const mentionCooldowns = new Map<string, number>();
 
 export function invalidateBotEngineCaches(): void {
   customCmdCache = null;
   customCmdCacheAt = 0;
+  autoReplyCache = null;
+  autoReplyCacheAt = 0;
   afkCache = null;
+}
+
+async function getAutoRepliesList(): Promise<Array<{ keyword: string; response: string; match_type: string }>> {
+  const now = Date.now();
+  if (autoReplyCache && now - autoReplyCacheAt < 60_000) {
+    return autoReplyCache;
+  }
+  const res = await getDb().execute(`SELECT keyword, response, match_type FROM auto_replies WHERE enabled = 1`);
+  autoReplyCache = res.rows.map((r) => ({
+    keyword: String(r.keyword).toLowerCase(),
+    response: String(r.response),
+    match_type: String(r.match_type || "contains"),
+  }));
+  autoReplyCacheAt = now;
+  return autoReplyCache;
 }
 
 export function setAfkCacheEntry(phone: string, reason: string, since: string): void {
@@ -142,7 +165,7 @@ const aladdinChatMemory = new Map<
   { lastActiveAt: number; turns: Array<{ role: "user" | "assistant"; text: string }> }
 >();
 
-function formatLuxuryCommandCard(params: {
+export function formatLuxuryCommandCard(params: {
   botName: string;
   ownerName: string;
   commandName: string;
@@ -153,7 +176,9 @@ function formatLuxuryCommandCard(params: {
   latencyMs: number;
 }): string {
   const { botName, ownerName, commandName, rawArgs, prefix, result, latencyMs } = params;
-  if (result.skipEnvelope) return result.reply;
+  if (result.singleStickerAudioMode || !result.reply.trim()) {
+    return result.reply;
+  }
 
   const scBot = toSmallCaps(botName.replace(/𝟽𝟿/g, "79"));
   const scOwner = toSmallCaps(ownerName);
@@ -175,7 +200,7 @@ function formatLuxuryCommandCard(params: {
     ``,
     result.reply.trim(),
     ``,
-    `◈ ᴛᴇᴀᴍ 𝟽ᴛ𝟿 · 👑 ${scOwner}`,
+    `\`◈ ᴛᴇᴀᴍ 𝟽ᴛ𝟿  👑 ${scOwner}\``,
   ].join("\n");
 }
 
@@ -274,24 +299,8 @@ export async function processBotMessage(
   }
 
   const isAdminSession = Boolean(input.isAdminSession);
-  const privileged = isPrivileged(user, isAdminSession);
-
-  if (
-    input.channel === "whatsapp_md" &&
-    input.sessionOwnerPhone &&
-    !input.isSessionHost &&
-    !isSessionPublicModeEnabled(settings, input.sessionOwnerPhone)
-  ) {
-    return {
-      handled: false,
-      commandUsed: null,
-      category: "Security",
-      reply: "",
-      language: detectedLang,
-      latencyMs: Math.round(performance.now() - startedAt),
-      userRole: user.role,
-    };
-  }
+  const sudoUser = await isSudoPhone(user.phone);
+  const privileged = isPrivileged(user, isAdminSession) || sudoUser || Boolean(input.isSessionHost);
 
   // Maintenance / Offline check
   if (
@@ -307,6 +316,47 @@ export async function processBotMessage(
       latencyMs: Math.round(performance.now() - startedAt),
       userRole: user.role,
     };
+  }
+
+  // Bot Mode Check (.mode public | private | group | inbox)
+  const botMode = (settings.mode || "public").toLowerCase();
+  if (!privileged && input.channel !== "simulator") {
+    const trimmedCmdCheck = input.text.trim().startsWith(prefix);
+    if (trimmedCmdCheck) {
+      if (botMode === "private") {
+        return {
+          handled: false,
+          commandUsed: null,
+          category: "System",
+          reply: "",
+          language: detectedLang,
+          latencyMs: Math.round(performance.now() - startedAt),
+          userRole: user.role,
+        };
+      }
+      if (botMode === "group" && !input.isGroup) {
+        return {
+          handled: false,
+          commandUsed: null,
+          category: "System",
+          reply: "",
+          language: detectedLang,
+          latencyMs: Math.round(performance.now() - startedAt),
+          userRole: user.role,
+        };
+      }
+      if (botMode === "inbox" && input.isGroup) {
+        return {
+          handled: false,
+          commandUsed: null,
+          category: "System",
+          reply: "",
+          language: detectedLang,
+          latencyMs: Math.round(performance.now() - startedAt),
+          userRole: user.role,
+        };
+      }
+    }
   }
 
   const trimmed = input.text.trim();
@@ -441,6 +491,7 @@ export async function processBotMessage(
         if (!result) {
           const handlers = [
             handleSystemCommand,
+            handleSettingsMasterCommand,
             handleChannelAndApkCommand,
             handleOwnerCommand,
             handleGroupAndAntiDeleteCommand,
@@ -484,21 +535,86 @@ export async function processBotMessage(
       }
     } else if (trimmed.length > 0) {
       if (settings.auto_reply_enabled === "true") {
-        const arRes = await db.execute(
-          `SELECT keyword, response, match_type FROM auto_replies WHERE enabled = 1`
-        );
+        const autoReplies = await getAutoRepliesList();
         const lower = trimmed.toLowerCase();
-        for (const row of arRes.rows) {
-          const kw = String(row.keyword).toLowerCase();
-          const mt = String(row.match_type);
-          const matched = mt === "exact" ? lower === kw : lower.includes(kw);
+        for (const row of autoReplies) {
+          const matched = row.match_type === "exact" ? lower === row.keyword : lower.includes(row.keyword);
           if (matched) {
             result = {
               category: "AutoReply",
               skipEnvelope: true,
-              reply: String(row.response),
+              reply: row.response,
             };
             break;
+          }
+        }
+      }
+
+      // Mention Reply (.mentionreply / .setmentionreply)
+      if (!result && input.mentionedPhones && input.mentionedPhones.length > 0) {
+        const botTargetPhone = normalizePhone(input.sessionOwnerPhone || settings.owner_phone || "");
+        const ownerTargetPhone = normalizePhone(settings.owner_phone || "");
+        const isBotMentioned = input.mentionedPhones.some((mp) => {
+          const norm = normalizePhone(mp);
+          return norm === botTargetPhone || norm === ownerTargetPhone;
+        });
+
+        let groupMentionOverride: boolean | undefined;
+        if (input.isGroup && input.chatJid) {
+          try {
+            const grpMap = JSON.parse(settings.mentionreply_groups_json || "{}") as Record<string, boolean>;
+            if (typeof grpMap[input.chatJid] === "boolean") {
+              groupMentionOverride = grpMap[input.chatJid];
+            }
+          } catch {
+            // Ignore malformed JSON
+          }
+        }
+
+        const mentionActive =
+          typeof groupMentionOverride === "boolean"
+            ? groupMentionOverride
+            : settings.mentionreply === "true";
+
+        if (isBotMentioned && mentionActive) {
+          const cdKey = `${input.chatJid || user.phone}:${user.phone}`;
+          const nowMs = Date.now();
+          const lastAt = mentionCooldowns.get(cdKey) || 0;
+          if (nowMs - lastAt >= 8000) {
+            mentionCooldowns.set(cdKey, nowMs);
+            if (mentionCooldowns.size > 300) {
+              const oldest = mentionCooldowns.keys().next().value;
+              if (oldest) mentionCooldowns.delete(oldest);
+            }
+            if (settings.mentionreply_ai === "true") {
+              const chatKey = `mention:${input.chatJid || user.phone}:${user.phone}`;
+              const aiMentionText = await generateNaturalAladdinReply({
+                chatKey,
+                userName: user.name,
+                userText: trimmed,
+                botName,
+                ownerName: settings.owner_name || "MUSTAFA KING",
+                prefix,
+              });
+              result = {
+                category: "Reply Settings",
+                skipEnvelope: true,
+                reply: aiMentionText,
+              };
+            } else {
+              const template = (
+                settings.setmentionreply ||
+                `Assalam-o-Alaikum {user}! Main ${botName} hoon — commands ke liye ${prefix}menu bhejein.`
+              )
+                .replace(/\{user\}/gi, user.name)
+                .replace(/\{bot\}/gi, botName)
+                .replace(/\{prefix\}/gi, prefix);
+              result = {
+                category: "Reply Settings",
+                skipEnvelope: true,
+                reply: template,
+              };
+            }
           }
         }
       }
@@ -569,7 +685,7 @@ export async function processBotMessage(
     }
 
     if (commandName) {
-      // Non-blocking metrics & XP persistence so WhatsApp replies dispatch immediately
+      // Non-blocking metrics, XP, and live WebSocket/Push command notification
       void db
         .execute({
           sql: `INSERT INTO command_logs (phone, command, args, category, status, latency_ms, language, created_at)
@@ -586,6 +702,25 @@ export async function processBotMessage(
         })
         .catch(() => {});
       void awardUserProgress(user.phone, 5, 2).catch(() => {});
+      void notifyEvent({
+        type: "command_executed",
+        title: `Command ${prefix}${commandName}`,
+        body: `${user.name} (+${user.phone}) ran ${prefix}${commandName} (${latencyMs}ms)`,
+        severity: result?.status === "error" ? "warning" : "info",
+        meta: {
+          command: commandName,
+          phone: user.phone,
+          latencyMs,
+          channel: input.channel || "whatsapp_md",
+        },
+        wsEventType: "command:executed",
+        wsData: {
+          command: commandName,
+          phone: user.phone,
+          userName: user.name,
+          latencyMs,
+        },
+      }).catch(() => {});
     }
 
     if (input.channel === "simulator") {
@@ -632,12 +767,22 @@ export async function processBotMessage(
     };
   } catch (err) {
     await logError("bot_engine", err);
+    const errMsg = "⚠️ An internal error occurred while executing that command. The error has been logged.";
     return {
       handled: true,
       commandUsed: commandName,
       category: "Error",
-      reply:
-        "⚠️ An internal error occurred while executing that command. The error has been logged.",
+      reply: commandName
+        ? [
+            `╭─〔 👑 ᴀʟᴀᴅᴅɪɴ ᴍᴅ𝟽𝟿 〕─╮`,
+            `┃ ⚡ *${toSmallCaps(`.${commandName}`)}* · ⚠️ ᴀʟᴇʀᴛ`,
+            `╰──────────────────╯`,
+            ``,
+            errMsg,
+            ``,
+            `\`◈ ᴛᴇᴀᴍ 𝟽ᴛ𝟿  👑 ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ\``,
+          ].join("\n")
+        : errMsg,
       language: detectedLang,
       latencyMs: Math.round(performance.now() - startedAt),
       userRole: user.role,

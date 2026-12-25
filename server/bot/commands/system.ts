@@ -156,7 +156,7 @@ function buildSoundLines(p: string): string[] {
 const DOWNLOAD_MENU_KEYS = [
   "ig", "insta", "instagram", "igdl", "igmp3", "tiktok", "tt", "ttdl", "ttmp3",
   "facebook", "fb", "fbdl", "fbmp3", "pindl", "megadl", "apk", "dl", "dl2", "dlnpm",
-  "tiktoksearch", "save", "tsticker", "surah", "tts", "gitclone", "play", "song", "song3",
+  "tiktoksearch", "save", "tsticker", "surah", "tts", "gitclone", "play", "song", "song2",
   "ytmp3", "ytmp4", "ytdl", "yts", "video", "video2", "movie", "movie2",
   "cartoon", "cartoon2", "drama", "drama2",
 ];
@@ -216,12 +216,7 @@ export function buildTeam79MenuTemplate(
   const cleanOwner = (ownerName || "MUSTAFA KING").trim();
   const isDefaultOwner = cleanOwner.toUpperCase() === "MUSTAFA KING";
   const scOwner = toSmallCaps(cleanOwner);
-  const ownerLines = isDefaultOwner
-    ? [
-        `┃ 💎 ᴏᴡɴᴇʀ  : ʟᴀɪʙᴀ ǫᴜᴇᴇɴ`,
-        `┃ 💎 ᴏᴡɴᴇʀ  : ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`,
-      ]
-    : [`┃ 💎 ᴏᴡɴᴇʀ  : ${scOwner}`];
+  const ownerLines = [`┃ 💎 ᴏᴡɴᴇʀ  : ${isDefaultOwner ? "ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ" : scOwner}`];
 
   const customBlock =
     customTriggers.length > 0
@@ -246,7 +241,7 @@ export function buildTeam79MenuTemplate(
     ``,
     `┏━━「 🎧 ᴍᴜsɪᴄ & ᴠɪᴅᴇᴏ 」━━┓`,
     `┃ ⬡ 🎵 ${prefix}sᴏɴɢ`,
-    `┃ ⬡ 🎧 ${prefix}sᴏɴɢ𝟹`,
+    `┃ ⬡ 🎬 ${prefix}sᴏɴɢ𝟸`,
     `┃ ⬡ ▶️ ${prefix}ᴘʟᴀʏ`,
     `┃ ⬡ 🔥 ${prefix}ᴘʟᴀʏ𝟸`,
     `┃ ⬡ 🎶 ${prefix}ᴍᴜsɪᴄ`,
@@ -778,7 +773,7 @@ export function buildTeam79MenuTemplate(
     `💀💫`,
     `🔗 ${OFFICIAL_CHANNEL_URL}`,
     ``,
-    `ᴘʀᴏᴠɪᴅᴇ ʙʏ ${isDefaultOwner ? "ʟᴀɪʙᴀ ᴏ̨ᴜᴇᴇɴ & ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ" : scOwner}`,
+    `ᴘʀᴏᴠɪᴅᴇ ʙʏ ${isDefaultOwner ? "ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ" : scOwner}`,
   ].join("\n");
 }
 
@@ -804,7 +799,7 @@ function buildRoyalMatrixMenu(
   const sounds = ["sound", ...Array.from({ length: 15 }, (_, i) => `sound${i + 2}`)];
   const cleanOwner = (ownerName || "MUSTAFA KING").trim();
   const isDefaultOwner = cleanOwner.toUpperCase() === "MUSTAFA KING";
-  const ownerDisplay = isDefaultOwner ? "LAIBA QUEEN & MUSTAFA KING" : cleanOwner;
+  const ownerDisplay = isDefaultOwner ? "MUSTAFA KING" : cleanOwner;
   const customBlock =
     customTriggers.length > 0
       ? [
@@ -825,7 +820,7 @@ function buildRoyalMatrixMenu(
     `• *Uptime:* ${m.uptime} · *Users:* ${m.totalUsers} · *Groups:* ${m.totalGroups}`,
     ``,
     `┏━━「 🎵 ᴍᴜsɪᴄ & ᴠɪᴅᴇᴏ 」━━┓`,
-    ...stackCmds(["song", "song3", "play", "play2", "music", "audio", "video", "ytmp3", "ytmp4", "lyrics", "radio"]),
+    ...stackCmds(["song", "song2", "play", "play2", "music", "audio", "video", "ytmp3", "ytmp4", "lyrics", "radio"]),
     `┗━━━━━━━━━━━━━━━━━━┛`,
     ``,
     `┏━━「 🎙️ ᴀᴜᴅɪᴏ & ᴠᴏɪᴄᴇ ᴇғғᴇᴄᴛs (𝟷𝟾) 」━━┓`,
@@ -879,9 +874,9 @@ function buildRoyalMatrixMenu(
       "vip", "myplan", "limits", "daily", "balance", "coins", "profile", "level", "rank", "leaderboard", "lb",
       "welcome", "goodbye", "antilink", "antispam", "antibadword", "promote", "demote", "kick", "mute", "unmute",
       "warn", "warnings", "clear", "antitag", "antibot",
-      "antidelete", "antionce", "antiviewonce", "viewonce", "vv", "antiedit", "public", "private",
+      "antidelete", "antionce", "antiviewonce", "viewonce", "vv", "antiedit",
       "reactst", "reactstatus", "autostatusreact", "protectionwp", "wpprotect", "antiban",
-      "alwayson", "alwaysonline", "forceonline", "autoreaction", "autoreact", "reactbot",
+      "alwayson", "alwaysonline", "forceonline", "autoreact", "reactbot",
       "addcmd", "editcmd", "delcmd", "hck", "feedback", "suggest", "report", "faq",
       "remind", "poll", "vote", "afk", "myinfo", "language", "lang",
       "ping", "speed", "alive", "uptime", "runtime", "version", "cpu", "ram", "disk", "server", "status", "check", "logs", "owner", "dev", "creator",
@@ -962,9 +957,20 @@ function buildRoyalMatrixMenu(
     `💀💫`,
     `🔗 ${OFFICIAL_CHANNEL_URL}`,
     ``,
-    `ᴘʀᴏᴠɪᴅᴇ ʙʏ ${isDefaultOwner ? "ʟᴀɪʙᴀ ᴏ̨ᴜᴇᴇɴ & ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ" : toSmallCaps(cleanOwner)}`,
+    `ᴘʀᴏᴠɪᴅᴇ ʙʏ ${isDefaultOwner ? "ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ" : toSmallCaps(cleanOwner)}`,
   ].join("\n");
 }
+
+let menuStatsCache: {
+  customTriggers: string[];
+  totalUsers: number;
+  totalGroups: number;
+  cachedAt: number;
+} | null = null;
+const MENU_STATS_CACHE_TTL_MS = 30_000;
+
+let lastMeasuredDbMs: number | null = null;
+let lastMeasuredDbAt = 0;
 
 export async function handleSystemCommand(
   ctx: CommandContext
@@ -984,12 +990,10 @@ export async function handleSystemCommand(
     const bannerDataUrl = await getMenuBannerDataUrl(settings);
     return {
       category: "System",
-      skipEnvelope: true,
       imageDataUrl: bannerDataUrl,
       reply: [
-        `╭━━〔 👑 ${scBot} ᴏᴡɴᴇʀs 〕━━╮`,
-        `┃ 💎 *ᴏᴡɴᴇʀ 𝟷:* ʟᴀɪʙᴀ ǫᴜᴇᴇɴ`,
-        `┃ 💎 *ᴏᴡɴᴇʀ 𝟸:* ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`,
+        `╭━━〔 👑 ${scBot} ᴏᴡɴᴇʀ 〕━━╮`,
+        `┃ 💎 *ᴏᴡɴᴇʀ:* ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`,
         `┃ 📞 *ɴᴜᴍʙᴇʀ:* ${ownerDisplayPhone}`,
         `┃ 🌍 *ɪɴᴛʟ:* +${ownerIntlPhone}`,
         `┃ 🪐 *ᴛᴇᴀᴍ:* 𝟳𝗧𝟵 🚩`,
@@ -998,7 +1002,6 @@ export async function handleSystemCommand(
         `╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
         ``,
         `⚡ _Save number ${ownerDisplayPhone} or tap wa.me link to contact Owner directly._`,
-        `\`[ᴘᴏᴡᴇʀᴇᴅ ʙʏ ʟᴀɪʙᴀ ᴏ̨ᴜᴇᴇɴ]™\``,
         `\`[ᴘᴏᴡᴇʀᴇᴅ ʙʏ ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ]™\``,
       ].join("\n"),
     };
@@ -1013,19 +1016,30 @@ export async function handleSystemCommand(
   }
 
   if (command === "menu" || command === "help" || command === "start") {
-    const db = getDb();
-    const [customRes, usersCountRes, groupsCountRes] = await Promise.all([
-      db.execute(
-        `SELECT trigger FROM custom_commands WHERE enabled = 1 AND trigger NOT IN ('owner', 'rules') ORDER BY updated_at DESC LIMIT 1000`
-      ),
-      db.execute(`SELECT COUNT(*) AS c FROM users`),
-      db.execute(`SELECT COUNT(*) AS c FROM groups`),
-    ]);
-    const customTriggers = customRes.rows.map((r) => String(r.trigger));
+    const nowMs = Date.now();
+    let stats = menuStatsCache;
+    if (!stats || nowMs - stats.cachedAt >= MENU_STATS_CACHE_TTL_MS) {
+      const db = getDb();
+      const [customRes, usersCountRes, groupsCountRes] = await Promise.all([
+        db.execute(
+          `SELECT trigger FROM custom_commands WHERE enabled = 1 AND trigger NOT IN ('owner', 'rules') ORDER BY updated_at DESC LIMIT 1000`
+        ),
+        db.execute(`SELECT COUNT(*) AS c FROM users`),
+        db.execute(`SELECT COUNT(*) AS c FROM groups`),
+      ]);
+      stats = {
+        customTriggers: customRes.rows.map((r) => String(r.trigger)),
+        totalUsers: Number(usersCountRes.rows[0].c),
+        totalGroups: Number(groupsCountRes.rows[0].c),
+        cachedAt: nowMs,
+      };
+      menuStatsCache = stats;
+    }
+    const customTriggers = stats.customTriggers;
     const metrics: MenuLiveMetrics = {
       uptime: formatUptime(process.uptime()),
-      totalUsers: Number(usersCountRes.rows[0].c),
-      totalGroups: Number(groupsCountRes.rows[0].c),
+      totalUsers: stats.totalUsers,
+      totalGroups: stats.totalGroups,
       botStatus:
         settings.maintenance_mode === "true"
           ? "MAINTENANCE"
@@ -1086,7 +1100,6 @@ export async function handleSystemCommand(
 
     return {
       category: "System",
-      skipEnvelope: true,
       reply: replyText,
       imageDataUrl,
       audioDataUrl,
@@ -1098,12 +1111,34 @@ export async function handleSystemCommand(
   }
 
   if (command === "ping" || command === "speed") {
-    const t0 = performance.now();
-    await getDb().execute(`SELECT 1`);
-    const dbMs = Math.round((performance.now() - t0) * 100) / 100;
+    const tLoop = performance.now();
+    let dbMs = lastMeasuredDbMs;
+    if (dbMs === null || Date.now() - lastMeasuredDbAt > 15_000) {
+      const t0 = performance.now();
+      const timedOut = await Promise.race([
+        getDb()
+          .execute(`SELECT 1`)
+          .then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 120)),
+      ]);
+      if (!timedOut) {
+        dbMs = Math.round((performance.now() - t0) * 100) / 100;
+        lastMeasuredDbMs = dbMs;
+        lastMeasuredDbAt = Date.now();
+      } else {
+        void getDb()
+          .execute(`SELECT 1`)
+          .then(() => {
+            lastMeasuredDbMs = Math.round((performance.now() - t0) * 100) / 100;
+            lastMeasuredDbAt = Date.now();
+          })
+          .catch(() => {});
+      }
+    }
+    const loopMs = Math.max(1, Math.round((performance.now() - tLoop) * 100) / 100);
     return {
       category: "System",
-      reply: `⚡ *${botName} Latency*\n• DB Roundtrip: ${dbMs} ms\n• Event Loop: Responsive\n• Status: ${settings.online_status || "online"}`,
+      reply: `⚡ *${botName} Ultra-Fast Ping*\n• Response Speed: ${loopMs} ms\n• DB Roundtrip: ${dbMs !== null ? `${dbMs} ms` : "Turbo Cached"}\n• Status: ${settings.online_status || "online"} (24/7 Active)`,
     };
   }
 

@@ -542,53 +542,124 @@ export async function handleUltraPro20Command(
     }
   }
 
-  // 15. .ttinfo <tiktok url>
+  // 15. .ttinfo <tiktok url or @username>
   if (command === "ttinfo") {
     const target = rawArgs.trim();
-    if (!target || !/tiktok\.com/i.test(target) || !isSafePublicUrl(target)) {
+    if (!target) {
       return {
         category: "Ultra Pro",
         status: "error",
-        reply: `🎵 Usage: \`${prefix}ttinfo <TikTok video URL>\``,
+        reply: `🎵 Usage: \`${prefix}ttinfo <TikTok video URL or @username>\`\nExample: \`${prefix}ttinfo khaby.lame\``,
       };
     }
-    try {
-      const r = await fetchWithTimeout("https://www.tikwm.com/api/", {
-        method: "POST",
-        timeoutMs: 10000,
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `url=${encodeURIComponent(target)}&hd=1`,
-      });
-      const j = (await r.json()) as {
-        data?: {
-          title?: string;
-          play_count?: number;
-          digg_count?: number;
-          comment_count?: number;
-          share_count?: number;
-          cover?: string;
-          author?: { nickname?: string; unique_id?: string };
-          music_info?: { title?: string };
+
+    const isUrl = /^https?:\/\//i.test(target) || /tiktok\.com/i.test(target);
+    if (isUrl) {
+      const normalizedUrl = /^https?:\/\//i.test(target) ? target : `https://${target}`;
+      if (!isSafePublicUrl(normalizedUrl)) {
+        return {
+          category: "Ultra Pro",
+          status: "error",
+          reply: `🎵 Usage: \`${prefix}ttinfo <TikTok video URL or @username>\``,
         };
-      };
-      if (!j.data) {
-        return { category: "Ultra Pro", status: "error", reply: "⚠️ Could not parse TikTok video stats." };
       }
-      const thumb = j.data.cover ? await fetchPublicImageJpg(j.data.cover) : null;
-      return {
-        category: "Ultra Pro",
-        imageDataUrl: thumb || undefined,
-        reply: [
-          `🎵 *TikTok Stats & Metadata*`,
-          `• *Creator:* ${j.data.author?.nickname || "User"} (@${j.data.author?.unique_id || ""})`,
-          `• *Caption:* ${(j.data.title || "—").slice(0, 140)}`,
-          `• *Sound:* ${j.data.music_info?.title || "Original"}`,
-          `• *Views:* ${(j.data.play_count || 0).toLocaleString()} · *Likes:* ${(j.data.digg_count || 0).toLocaleString()}`,
-          `• *Comments:* ${(j.data.comment_count || 0).toLocaleString()} · *Shares:* ${(j.data.share_count || 0).toLocaleString()}`,
-        ].join("\n"),
-      };
+      try {
+        const oRes = await fetchWithTimeout(
+          `https://www.tiktok.com/oembed?url=${encodeURIComponent(normalizedUrl)}`,
+          { timeoutMs: 6000 }
+        );
+        if (oRes.ok) {
+          const o = (await oRes.json()) as {
+            title?: string;
+            author_name?: string;
+            author_unique_id?: string;
+            thumbnail_url?: string;
+          };
+          const thumb = o.thumbnail_url ? await fetchPublicImageJpg(o.thumbnail_url) : null;
+          return {
+            category: "Ultra Pro",
+            imageDataUrl: thumb || undefined,
+            reply: [
+              `🎵 *TikTok Video Info*`,
+              `• *Creator:* ${o.author_name || "Creator"}${o.author_unique_id ? ` (@${o.author_unique_id})` : ""}`,
+              `• *Caption:* ${(o.title || "—").slice(0, 180)}`,
+              `• *URL:* ${normalizedUrl}`,
+            ].join("\n"),
+          };
+        }
+      } catch {
+        // Fallback error below
+      }
+      return { category: "Ultra Pro", status: "error", reply: "⚠️ Could not retrieve TikTok video info." };
+    }
+
+    // Creator @username lookup directly via TikTok official profile hydration JSON
+    const handle = target.replace(/^@/, "").split(/\s+/)[0];
+    try {
+      const pRes = await fetchWithTimeout(
+        `https://www.tiktok.com/@${encodeURIComponent(handle)}`,
+        {
+          timeoutMs: 6500,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+          },
+        }
+      );
+      if (pRes.ok) {
+        const html = await pRes.text();
+        const match = html.match(/id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+        if (match) {
+          const parsed = JSON.parse(match[1]) as {
+            __DEFAULT_SCOPE__?: {
+              "webapp.user-detail"?: {
+                userInfo?: {
+                  user?: {
+                    uniqueId?: string;
+                    nickname?: string;
+                    signature?: string;
+                    avatarLarger?: string;
+                    avatarMedium?: string;
+                    verified?: boolean;
+                  };
+                  stats?: {
+                    followerCount?: number;
+                    followingCount?: number;
+                    heartCount?: number;
+                    videoCount?: number;
+                  };
+                };
+              };
+            };
+          };
+          const info = parsed.__DEFAULT_SCOPE__?.["webapp.user-detail"]?.userInfo;
+          const u = info?.user;
+          const st = info?.stats;
+          if (u) {
+            const avatarUrl = u.avatarLarger || u.avatarMedium;
+            const avatar = avatarUrl ? await fetchPublicImageJpg(avatarUrl) : null;
+            return {
+              category: "Ultra Pro",
+              imageDataUrl: avatar || undefined,
+              reply: [
+                `🎵 *TikTok Creator Profile*`,
+                `• *Name:* ${u.nickname || handle} ${u.verified ? "✅" : ""}`,
+                `• *Username:* @${u.uniqueId || handle}`,
+                u.signature ? `• *Bio:* ${u.signature.slice(0, 140)}` : "",
+                `• *Followers:* ${(st?.followerCount || 0).toLocaleString()} · *Following:* ${(st?.followingCount || 0).toLocaleString()}`,
+                `• *Total Likes:* ${(st?.heartCount || 0).toLocaleString()} · *Videos:* ${(st?.videoCount || 0).toLocaleString()}`,
+                `• *Profile:* https://www.tiktok.com/@${u.uniqueId || handle}`,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            };
+          }
+        }
+      }
+      return { category: "Ultra Pro", status: "error", reply: `🎵 TikTok user @${handle} not found.` };
     } catch {
-      return { category: "Ultra Pro", status: "error", reply: "⚠️ TikTok inspector temporarily unavailable." };
+      return { category: "Ultra Pro", status: "error", reply: "⚠️ TikTok profile inspector temporarily unavailable." };
     }
   }
 

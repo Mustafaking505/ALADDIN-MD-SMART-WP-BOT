@@ -420,7 +420,6 @@ export async function handleDownloadAndAnimeCommand(
         return {
           category: "Download",
           videoDataUrl: media.videoUrl,
-          fallbackVideoUrls: media.fallbackVideoUrls,
           reply: [
             `📸 *Instagram Downloaded*`,
             `• Title: *${media.title}*`,
@@ -691,7 +690,6 @@ export async function handleDownloadAndAnimeCommand(
         return {
           category: "Download",
           videoDataUrl: media.videoUrl,
-          fallbackVideoUrls: media.fallbackVideoUrls,
           reply: [
             `📘 *Facebook Video Downloaded*`,
             `• Title: *${media.title}*`,
@@ -861,7 +859,6 @@ export async function handleDownloadAndAnimeCommand(
       return {
         category: "Download",
         videoDataUrl: video.videoUrl,
-        fallbackVideoUrls: video.fallbackVideoUrls,
         reply: `📥 *DL2 Media Downloaded (${video.platform})*\n• Title: *${video.title}*\n• Source: ${targetUrl}`,
       };
     }

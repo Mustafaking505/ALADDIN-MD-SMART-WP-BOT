@@ -4,21 +4,10 @@ import type { CommandContext, CommandResult } from "../types.ts";
 
 interface ResolvedVideoMedia {
   videoUrl: string;
-  fallbackVideoUrls?: string[];
   title: string;
   platform: string;
   quality?: string;
   author?: string;
-}
-
-function unescapeSocialUrl(raw: string): string {
-  return raw
-    .replace(/\\u0025/g, "%")
-    .replace(/\\u0026/g, "&")
-    .replace(/\\u003d/gi, "=")
-    .replace(/\\\//g, "/")
-    .replace(/&amp;/g, "&")
-    .trim();
 }
 
 function firstStringUrl(val: unknown): string | null {
@@ -68,12 +57,12 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
     return { videoUrl: url, title: "Direct Video Stream", platform: "Direct Video" };
   }
 
-  // 2. TikTok (TikWM HD + SD fallback + DavidCyril fallback)
+  // 2. TikTok
   if (/tiktok\.com/i.test(lower)) {
     try {
       const res = await fetchWithTimeout("https://www.tikwm.com/api/", {
         method: "POST",
-        timeoutMs: 11000,
+        timeoutMs: 10000,
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: `url=${encodeURIComponent(url)}&hd=1`,
       });
@@ -89,13 +78,10 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
           };
         };
         const d = json.data;
-        const candidates = [d?.hdplay, d?.play, d?.wmplay].filter(
-          (u): u is string => Boolean(u && isSafePublicUrl(u))
-        );
-        if (candidates.length > 0) {
+        const vid = d?.hdplay || d?.play || d?.wmplay;
+        if (vid && isSafePublicUrl(vid)) {
           return {
-            videoUrl: candidates[0],
-            fallbackVideoUrls: candidates.slice(1),
+            videoUrl: vid,
             title: d?.title || "TikTok Video",
             platform: "TikTok",
             quality: d?.hdplay ? "HD No-Watermark" : "No-Watermark",
@@ -132,7 +118,7 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
     try {
       const res = await fetchWithTimeout(
         `https://apis.davidcyriltech.my.id/download/ytmp4?url=${encodeURIComponent(url)}`,
-        { timeoutMs: 16000 }
+        { timeoutMs: 14000 }
       );
       if (res.ok) {
         const json = (await res.json()) as {
@@ -158,7 +144,7 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
     }
   }
 
-  // 4. Instagram Reels / Video Posts (DavidCyril + public page/embed video extractor)
+  // 4. Instagram Reels / Video Posts
   if (/instagram\.com|instagr\.am/i.test(lower)) {
     try {
       const res = await fetchWithTimeout(
@@ -177,91 +163,12 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
         }
       }
     } catch {
-      // Fall through to embed/page extraction
-    }
-
-    const cleanBase = url.split("?")[0].replace(/\/$/, "");
-    for (const candidatePage of [`${cleanBase}/embed/captioned/`, url]) {
-      try {
-        const igRes = await fetchWithTimeout(candidatePage, {
-          timeoutMs: 10000,
-          redirect: "follow",
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
-            Accept: "text/html,application/xhtml+xml",
-          },
-        });
-        if (!igRes.ok) continue;
-        const html = (await igRes.text()).slice(0, 650_000);
-        const patterns = [
-          /"video_url"\s*:\s*"([^"]+)"/i,
-          /"contentUrl"\s*:\s*"([^"]+\.mp4[^"]*)"/i,
-          /<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
-          /<video[^>]+src=["']([^"']+)["']/i,
-        ];
-        for (const re of patterns) {
-          const m = html.match(re);
-          if (m?.[1]) {
-            const vid = unescapeSocialUrl(m[1]);
-            if (isSafePublicUrl(vid)) {
-              return {
-                videoUrl: vid,
-                title: "Instagram Reel / Video",
-                platform: "Instagram",
-              };
-            }
-          }
-        }
-      } catch {
-        // Try next candidate
-      }
+      // Try OG scrape fallback
     }
   }
 
-  // 5. Facebook Videos / Reels / Watch (Native FB HD/SD HTML parser FIRST — unlimited & fast!)
+  // 5. Facebook Videos / Reels / Watch
   if (/facebook\.com|fb\.watch|fb\.com/i.test(lower)) {
-    try {
-      const fbRes = await fetchWithTimeout(url, {
-        timeoutMs: 11000,
-        redirect: "follow",
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-        },
-      });
-      if (fbRes.ok) {
-        const html = (await fbRes.text()).slice(0, 900_000);
-        const hdMatch =
-          html.match(/"browser_native_hd_url":"([^"]+)"/) ||
-          html.match(/"playable_url_quality_hd":"([^"]+)"/);
-        const sdMatch =
-          html.match(/"browser_native_sd_url":"([^"]+)"/) ||
-          html.match(/"playable_url":"([^"]+)"/);
-        const hdUrl = hdMatch?.[1] ? unescapeSocialUrl(hdMatch[1]) : "";
-        const sdUrl = sdMatch?.[1] ? unescapeSocialUrl(sdMatch[1]) : "";
-        const fbCandidates = [hdUrl, sdUrl].filter(
-          (u) => Boolean(u && isSafePublicUrl(u))
-        );
-        if (fbCandidates.length > 0) {
-          const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-          return {
-            videoUrl: fbCandidates[0],
-            fallbackVideoUrls: fbCandidates.slice(1),
-            title: decodeURIComponent(
-              (titleMatch?.[1] || "Facebook Video").replace(/\s*\|\s*Facebook.*$/i, "").trim()
-            ),
-            platform: "Facebook",
-            quality: hdUrl ? "HD" : "SD",
-          };
-        }
-      }
-    } catch {
-      // Fallback to DavidCyril Facebook resolver
-    }
-
     try {
       const res = await fetchWithTimeout(
         `https://apis.davidcyriltech.my.id/facebook?url=${encodeURIComponent(url)}`,
@@ -272,18 +179,13 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
           success?: boolean;
           result?: { title?: string; downloads?: { hd?: { url?: string }; sd?: { url?: string } } };
         };
-        const hd = json.result?.downloads?.hd?.url;
-        const sd = json.result?.downloads?.sd?.url;
-        const fbList = [hd, sd, firstStringUrl(json.result?.downloads || json.result)].filter(
-          (u): u is string => Boolean(u && isSafePublicUrl(u))
-        );
-        if (fbList.length > 0) {
+        const vid = firstStringUrl(json.result?.downloads || json.result);
+        if (vid && isSafePublicUrl(vid)) {
           return {
-            videoUrl: fbList[0],
-            fallbackVideoUrls: fbList.slice(1),
+            videoUrl: vid,
             title: (json.result?.title || "Facebook Video").replace(/\s+/g, " ").trim(),
             platform: "Facebook",
-            quality: hd ? "HD" : "SD",
+            quality: json.result?.downloads?.hd?.url ? "HD" : "SD",
           };
         }
       }
@@ -292,51 +194,8 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
     }
   }
 
-  // 6. Twitter / X Videos (fxtwitter / vxtwitter API + DavidCyril fallback)
+  // 6. Twitter / X Videos
   if (/twitter\.com|x\.com/i.test(lower)) {
-    const statusMatch = url.match(/(?:twitter\.com|x\.com)\/([^/?#]+\/status\/\d+)/i);
-    if (statusMatch?.[1]) {
-      for (const apiHost of ["https://api.fxtwitter.com", "https://api.vxtwitter.com"]) {
-        try {
-          const xRes = await fetchWithTimeout(`${apiHost}/${statusMatch[1]}`, {
-            timeoutMs: 8500,
-          });
-          if (!xRes.ok) continue;
-          const xJson = (await xRes.json()) as {
-            media_extended?: Array<{ url?: string; type?: string }>;
-            tweet?: {
-              text?: string;
-              author?: { name?: string };
-              media?: {
-                videos?: Array<{ url?: string; variants?: Array<{ url?: string; bitrate?: number }> }>;
-              };
-            };
-          };
-          const fxVid = xJson.tweet?.media?.videos?.[0];
-          const fxVariants = (fxVid?.variants || [])
-            .filter((v) => v.url && /\.mp4/i.test(v.url))
-            .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))
-            .map((v) => v.url!);
-          const vxVid = xJson.media_extended?.find((m) => m.type === "video" && m.url)?.url;
-          const list = [fxVid?.url, ...fxVariants, vxVid].filter(
-            (u): u is string => Boolean(u && isSafePublicUrl(u))
-          );
-          if (list.length > 0) {
-            return {
-              videoUrl: list[0],
-              fallbackVideoUrls: list.slice(1),
-              title: (xJson.tweet?.text || "X / Twitter Video").slice(0, 90),
-              platform: "Twitter / X",
-              author: xJson.tweet?.author?.name,
-              quality: "HD MP4",
-            };
-          }
-        } catch {
-          // Try next X mirror
-        }
-      }
-    }
-
     try {
       const res = await fetchWithTimeout(
         `https://apis.davidcyriltech.my.id/twitter?url=${encodeURIComponent(url)}`,
@@ -361,7 +220,7 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
   // 7. Generic URL check: direct video content-type or HTML og:video / <video> extraction
   try {
     const res = await fetchWithTimeout(url, {
-      timeoutMs: 10000,
+      timeoutMs: 9000,
       redirect: "follow",
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
@@ -370,7 +229,7 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
     });
     if (res.ok) {
       const ct = (res.headers.get("content-type") || "").toLowerCase();
-      if (ct.startsWith("video/") || ct === "application/octet-stream") {
+      if (ct.startsWith("video/")) {
         return {
           videoUrl: res.url || url,
           title: "Video File",
@@ -378,7 +237,7 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
         };
       }
       if (ct.includes("text/html")) {
-        const html = (await res.text()).slice(0, 450_000);
+        const html = (await res.text()).slice(0, 350_000);
         const patterns = [
           /<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/i,
           /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video:secure_url["']/i,
@@ -386,11 +245,10 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
           /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video["']/i,
           /<meta[^>]+name=["']twitter:player:stream["'][^>]+content=["']([^"']+)["']/i,
           /<(?:video|source)[^>]+src=["']([^"']+\.mp4[^"']*)["']/i,
-          /"contentUrl"\s*:\s*"([^"]+\.mp4[^"]*)"/i,
         ];
         for (const re of patterns) {
           const m = html.match(re);
-          const candidate = m?.[1] ? unescapeSocialUrl(m[1]) : "";
+          const candidate = m?.[1]?.replace(/&amp;/g, "&").trim();
           if (candidate && isSafePublicUrl(candidate)) {
             const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
             return {
@@ -443,7 +301,6 @@ export async function handleSocialCommand(
     return {
       category: "Social",
       videoDataUrl: media.videoUrl,
-      fallbackVideoUrls: media.fallbackVideoUrls,
       reply: [
         `📥 *Video Downloaded (${media.platform})*`,
         `• Title: *${media.title}*`,
@@ -498,51 +355,120 @@ export async function handleSocialCommand(
     }
 
     // Search via YouTube Data API v3 if key is configured
-    if (ENV.YOUTUBE_API_KEY) {
+    const ytKey = (settings.youtube_api_key || ENV.YOUTUBE_API_KEY || "").trim();
+    if (ytKey) {
       try {
         const res = await fetchWithTimeout(
           `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=5&q=${encodeURIComponent(
             input
-          )}&key=${encodeURIComponent(ENV.YOUTUBE_API_KEY)}`,
-          { timeoutMs: 8000 }
+          )}&key=${encodeURIComponent(ytKey)}`,
+          { timeoutMs: 4500 }
         );
-        const data = (await res.json()) as {
-          items?: Array<{
-            id: { videoId: string };
-            snippet: { title: string; channelTitle: string };
-          }>;
-        };
-        const items = data.items || [];
-        if (items.length === 0) {
-          return { category: "Social", reply: `▶️ No YouTube videos found for "${input}".` };
+        if (res.ok) {
+          const data = (await res.json()) as {
+            items?: Array<{
+              id: { videoId: string };
+              snippet: { title: string; channelTitle: string };
+            }>;
+          };
+          const items = data.items || [];
+          if (items.length > 0) {
+            const list = items
+              .map(
+                (v, i) =>
+                  `${i + 1}. *${v.snippet.title}* — ${v.snippet.channelTitle}\n   https://youtu.be/${v.id.videoId}`
+              )
+              .join("\n\n");
+            return {
+              category: "Social",
+              reply: `▶️ *YouTube Search: ${input}*\n\n${list}`,
+            };
+          }
         }
-        const list = items
-          .map(
-            (v, i) =>
-              `${i + 1}. *${v.snippet.title}* — ${v.snippet.channelTitle}\n   https://youtu.be/${v.id.videoId}`
-          )
-          .join("\n\n");
-        return {
-          category: "Social",
-          reply: `▶️ *YouTube Search: ${input}*\n\n${list}`,
-        };
-      } catch (err) {
-        return {
-          category: "Social",
-          reply: `⚠️ YouTube API error: ${
-            err instanceof Error ? err.message : "Network error"
-          }`,
-        };
+      } catch {
+        // Fall through to public YouTube search
       }
+    }
+
+    // Real YouTube Public Search JSON (ytInitialData)
+    try {
+      const res = await fetchWithTimeout(
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(input)}`,
+        {
+          timeoutMs: 4500,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+          },
+        }
+      );
+      if (res.ok) {
+        const html = await res.text();
+        const marker = "var ytInitialData = ";
+        const idx = html.indexOf(marker);
+        if (idx !== -1) {
+          const start = idx + marker.length;
+          const end = html.indexOf(";</script>", start);
+          if (end !== -1) {
+            const parsed = JSON.parse(html.slice(start, end)) as Record<string, unknown>;
+            const results: Array<{ id: string; title: string; channel: string; duration: string }> = [];
+            const seen = new Set<string>();
+            const walk = (node: unknown) => {
+              if (results.length >= 5 || !node || typeof node !== "object") return;
+              const obj = node as Record<string, unknown>;
+              if (obj.videoRenderer && typeof obj.videoRenderer === "object") {
+                const vr = obj.videoRenderer as {
+                  videoId?: string;
+                  title?: { runs?: Array<{ text?: string }> };
+                  ownerText?: { runs?: Array<{ text?: string }> };
+                  lengthText?: { simpleText?: string };
+                };
+                const id = vr.videoId;
+                const title = vr.title?.runs?.map((r) => r.text || "").join("").trim() || "";
+                if (id && title && !seen.has(id)) {
+                  seen.add(id);
+                  results.push({
+                    id,
+                    title,
+                    channel: vr.ownerText?.runs?.[0]?.text || "YouTube",
+                    duration: vr.lengthText?.simpleText || "",
+                  });
+                }
+                return;
+              }
+              if (Array.isArray(node)) {
+                for (const child of node) walk(child);
+              } else {
+                for (const val of Object.values(obj)) walk(val);
+              }
+            };
+            walk(parsed);
+            if (results.length > 0) {
+              const list = results
+                .map(
+                  (v, i) =>
+                    `${i + 1}. *${v.title}* — ${v.channel}${v.duration ? ` (${v.duration})` : ""}\n   https://youtu.be/${v.id}`
+                )
+                .join("\n\n");
+              return {
+                category: "Social",
+                imageDataUrl: `https://i.ytimg.com/vi/${results[0].id}/hqdefault.jpg`,
+                reply: `▶️ *YouTube Search: ${input}*\n\n${list}`,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to link
     }
 
     return {
       category: "Social",
       reply: [
-        `▶️ *YouTube Public Search*`,
-        `• Direct YouTube URL lookup is active right now via official oEmbed.`,
-        `• Keyword search requires \`YOUTUBE_API_KEY\` in environment variables (YouTube Data API v3).`,
-        `• Direct search link: https://www.youtube.com/results?search_query=${encodeURIComponent(input)}`,
+        `▶️ *YouTube Search: ${input}*`,
+        `• Direct results page: https://www.youtube.com/results?search_query=${encodeURIComponent(input)}`,
       ].join("\n"),
     };
   }

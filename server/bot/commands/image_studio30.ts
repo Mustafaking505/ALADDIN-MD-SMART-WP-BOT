@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import sharp from "sharp";
-import { generateFreeAiImage } from "../../services/freeImageGen.ts";
 import { makeVideoStickerWithAudio } from "../../services/mediaProcessor.ts";
 import { getMenuBannerDataUrl } from "../../services/phonkMenu.ts";
 import type { CommandContext, CommandResult } from "../types.ts";
@@ -86,22 +85,13 @@ function renderMotifSvg(spec: ImageThemeSpec, w: number, h: number, seed: Buffer
   const minDim = Math.min(w, h);
   const lines: string[] = [];
 
-  // Dynamic orbital nodes & layered rays unique to every generation seed
-  const rotOffset = (seed[0] / 255) * Math.PI * 2;
-  for (let i = 0; i < 24; i++) {
-    const px = Math.round(((seed[i % 32] * 3 + seed[(i + 5) % 32] * 7 + i * 41) % 1000) * (w / 1000));
-    const py = Math.round(((seed[(i + 9) % 32] * 5 + seed[(i + 13) % 32] * 3 + i * 67) % 1000) * (h / 1000));
-    const r = 2 + (seed[(i + 17) % 32] % 9);
-    const op = (0.16 + (seed[(i + 19) % 32] % 35) / 100).toFixed(2);
-    lines.push(`<circle cx="${px}" cy="${py}" r="${r}" fill="${i % 2 === 0 ? spec.glow : spec.accent}" opacity="${op}"/>`);
+  // Ambient seeded particles
+  for (let i = 0; i < 18; i++) {
+    const px = Math.round(((seed[i % 32] + i * 37) % 100) * (w / 100));
+    const py = Math.round(((seed[(i + 7) % 32] + i * 53) % 100) * (h / 100));
+    const r = 2 + (seed[(i + 13) % 32] % 6);
+    lines.push(`<circle cx="${px}" cy="${py}" r="${r}" fill="${spec.glow}" opacity="0.28"/>`);
   }
-
-  // Unique curved aurora ribbon per seed
-  const ctrl1Y = Math.round(h * (0.2 + (seed[2] % 60) / 100));
-  const ctrl2Y = Math.round(h * (0.2 + (seed[3] % 60) / 100));
-  lines.push(
-    `<path d="M 0 ${Math.round(h * (0.25 + (seed[4] % 45) / 100))} C ${Math.round(w * 0.33)} ${ctrl1Y}, ${Math.round(w * 0.66)} ${ctrl2Y}, ${w} ${Math.round(h * (0.25 + (seed[5] % 45) / 100))}" fill="none" stroke="${spec.glow}" stroke-width="5" opacity="0.22" transform="rotate(${Math.round((rotOffset * 180) / Math.PI) % 24 - 12} ${cx} ${cy})"/>`
-  );
 
   switch (spec.motif) {
     case "grid":
@@ -181,66 +171,25 @@ function renderMotifSvg(spec: ImageThemeSpec, w: number, h: number, seed: Buffer
   return lines.join("\n");
 }
 
-async function generateHeavyThemeArtwork(
-  cmd: string,
-  promptText: string
-): Promise<{ dataUrl: string; engine: string }> {
+async function generateHeavyThemeArtwork(cmd: string, promptText: string): Promise<string> {
   const spec = IMAGE_THEMES[cmd] || IMAGE_THEMES.imgneon;
   const w = spec.w || 1024;
   const h = spec.h || 1024;
-
-  // Generate genuine, unique AI art styled with the selected studio theme
-  try {
-    const styledPrompt = `${promptText}, ${spec.title} visual style, ${spec.motif} atmosphere, ultra detailed vibrant digital artwork, dramatic studio lighting, unique composition`;
-    const aiImg = await Promise.race([
-      generateFreeAiImage(styledPrompt),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("studio_ai_timeout")), 26000)
-      ),
-    ]);
-    const aiBuf = Buffer.from(aiImg.dataUrl.split(",")[1] || "", "base64");
-    if (aiBuf.byteLength > 4096) {
-      const fitted = await sharp(aiBuf)
-        .resize(w, h, { fit: "cover", position: "center" })
-        .toBuffer();
-      const frameSvg = Buffer.from(
-        `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">
-          <rect x="18" y="18" width="${w - 36}" height="${h - 36}" rx="28" fill="none" stroke="${spec.accent}" stroke-width="4" stroke-opacity="0.72"/>
-          <rect x="${Math.round(w / 2) - 185}" y="${h - 68}" width="370" height="36" rx="18" fill="rgba(0,0,0,0.68)" stroke="${spec.glow}" stroke-width="1.5"/>
-          <text x="${Math.round(w / 2)}" y="${h - 44}" font-family="DejaVu Sans, Arial, sans-serif" font-size="14" font-weight="800" fill="${spec.glow}" text-anchor="middle" letter-spacing="3">${escapeXml(spec.title)} · 7T9</text>
-        </svg>`
-      );
-      const composited = await sharp(fitted)
-        .composite([{ input: frameSvg }])
-        .jpeg({ quality: 92 })
-        .toBuffer();
-      return {
-        dataUrl: `data:image/jpeg;base64,${composited.toString("base64")}`,
-        engine: aiImg.provider,
-      };
-    }
-  } catch {
-    // Graceful fallback to non-repeating randomized generative SVG composition
-  }
-
-  const nonce = crypto.randomBytes(16).toString("hex");
-  const seed = hashSeed(`${cmd}:${promptText}:${Date.now()}:${nonce}`);
+  const seed = hashSeed(`${cmd}:${promptText}`);
   const lines = wrapLines(promptText, w > 1100 ? 22 : 16, 3);
   const startY = Math.round(h * 0.46) - ((lines.length - 1) * 44);
   const motif = renderMotifSvg(spec, w, h, seed);
-  const haloCx = 30 + (seed[10] % 41);
-  const haloCy = 30 + (seed[11] % 41);
 
   const svg = Buffer.from(
     `<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <linearGradient id="bg" x1="${(seed[6] % 100) / 100}" y1="${(seed[7] % 100) / 100}" x2="${(seed[8] % 100) / 100}" y2="1">
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="${spec.bg1}"/>
           <stop offset="55%" stop-color="${spec.bg2}"/>
           <stop offset="100%" stop-color="#020304"/>
         </linearGradient>
-        <radialGradient id="halo" cx="${haloCx}%" cy="${haloCy}%" r="60%">
-          <stop offset="0%" stop-color="${spec.accent}" stop-opacity="0.42"/>
+        <radialGradient id="halo" cx="50%" cy="48%" r="55%">
+          <stop offset="0%" stop-color="${spec.accent}" stop-opacity="0.35"/>
           <stop offset="100%" stop-color="${spec.bg1}" stop-opacity="0"/>
         </radialGradient>
         <linearGradient id="strokeGrad" x1="0" y1="0" x2="1" y2="1">
@@ -271,11 +220,8 @@ async function generateHeavyThemeArtwork(
     </svg>`
   );
 
-  const out = await sharp(svg).jpeg({ quality: 92 }).toBuffer();
-  return {
-    dataUrl: `data:image/jpeg;base64,${out.toString("base64")}`,
-    engine: "7T9 Generative Studio",
-  };
+  const out = await sharp(svg).png({ compressionLevel: 8 }).toBuffer();
+  return `data:image/png;base64,${out.toString("base64")}`;
 }
 
 const UPSCALE_PRESETS: Record<
@@ -548,7 +494,7 @@ async function renderStudioCard(
 
   if (cmd === "shipcard") {
     const a = escapeXml(parts[0] || user.name);
-    const b = escapeXml(parts[1] || "Laiba Queen");
+    const b = escapeXml(parts[1] || "Mustafa King");
     const pct = 60 + (hashSeed(`${a}:${b}`).readUInt8(0) % 41);
     heading = `${a} ❤️ ${b}`;
     sub = `COMPATIBILITY SCORE: ${pct}% — DESTINED MATCH`;
@@ -597,7 +543,7 @@ async function renderStudioCard(
       <text x="540" y="255" font-family="DejaVu Sans, Arial, sans-serif" font-size="${heading.length > 20 ? 46 : 58}" font-weight="900" fill="#ffffff" stroke="#000" stroke-width="3" text-anchor="middle">${heading}</text>
       <text x="540" y="330" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" font-weight="700" fill="#6ee7b7" text-anchor="middle">${sub}</text>
       <line x1="120" y1="410" x2="960" y2="410" stroke="#20c997" stroke-opacity="0.4" stroke-width="2"/>
-      <text x="540" y="458" font-family="DejaVu Sans, Arial, sans-serif" font-size="18" font-weight="700" fill="#cbd5e1" text-anchor="middle" letter-spacing="4">ALADDIN MD 7T9 · LAIBA QUEEN &amp; MUSTAFA KING</text>
+      <text x="540" y="458" font-family="DejaVu Sans, Arial, sans-serif" font-size="18" font-weight="700" fill="#cbd5e1" text-anchor="middle" letter-spacing="4">ALADDIN MD 7T9 · MUSTAFA KING</text>
     </svg>`
   );
   const out = await sharp(svg).png().toBuffer();
@@ -610,69 +556,17 @@ export async function handleImageStudio30Command(
   const { command, rawArgs, settings, attachment, user } = ctx;
   const prefix = settings.prefix || ".";
 
-  // 1.5 .logo <style> <text>
-  if (command === "logo") {
-    const parts = rawArgs.trim().split(/\s+/);
-    const LOGO_PRESETS: Record<string, { title: string; bg1: string; bg2: string; accent: string; glow: string; text: string }> = {
-      cyberpunk: { title: "CYBERPUNK LOGO", bg1: "#0a0118", bg2: "#2e0854", accent: "#f43f5e", glow: "#22d3ee", text: "#ffffff" },
-      neon: { title: "NEON GLOW LOGO", bg1: "#010f0b", bg2: "#064e3b", accent: "#20c997", glow: "#6ee7b7", text: "#ecfdf5" },
-      luxury: { title: "ROYAL LUXURY LOGO", bg1: "#120c02", bg2: "#2f2005", accent: "#fbbf24", glow: "#fde68a", text: "#fffbeb" },
-      fire: { title: "INFERNO FIRE LOGO", bg1: "#1a0402", bg2: "#450a0a", accent: "#f97316", glow: "#facc15", text: "#fff7ed" },
-      royal: { title: "SOVEREIGN CROWN LOGO", bg1: "#0c0519", bg2: "#2e1065", accent: "#e879f9", glow: "#facc15", text: "#fdf4ff" },
-      gold: { title: "EMPEROR GOLD LOGO", bg1: "#0f0b01", bg2: "#3d2b02", accent: "#eab308", glow: "#fef08a", text: "#fefce8" },
-      glass: { title: "FROSTED GLASS LOGO", bg1: "#041115", bg2: "#0f3642", accent: "#38bdf8", glow: "#7dd3fc", text: "#f0f9ff" },
-      matrix: { title: "MATRIX GHOST LOGO", bg1: "#000a03", bg2: "#022c13", accent: "#22c55e", glow: "#86efac", text: "#dcfce7" },
-      cyber: { title: "CYBERNETIC AI LOGO", bg1: "#020817", bg2: "#0f172a", accent: "#06b6d4", glow: "#38bdf8", text: "#f8fafc" },
-      galaxy: { title: "COSMIC GALAXY LOGO", bg1: "#070316", bg2: "#1e1b4b", accent: "#a855f7", glow: "#f472b6", text: "#faf5ff" },
-    };
-    const styleKey = (parts[0] || "neon").toLowerCase();
-    const preset = LOGO_PRESETS[styleKey] || LOGO_PRESETS.neon;
-    const logoText = (parts.length > 1 ? parts.slice(1).join(" ") : rawArgs || user.name || "TEAM 7T9").slice(0, 32);
-
-    const svg = Buffer.from(
-      `<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="lbg" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="${preset.bg1}"/>
-            <stop offset="100%" stop-color="${preset.bg2}"/>
-          </linearGradient>
-          <radialGradient id="lglow" cx="50%" cy="50%" r="60%">
-            <stop offset="0%" stop-color="${preset.accent}" stop-opacity="0.5"/>
-            <stop offset="100%" stop-color="${preset.bg1}" stop-opacity="0"/>
-          </radialGradient>
-        </defs>
-        <rect width="1024" height="1024" fill="url(#lbg)"/>
-        <rect width="1024" height="1024" fill="url(#lglow)"/>
-        <circle cx="512" cy="512" r="380" fill="none" stroke="${preset.accent}" stroke-width="6" opacity="0.45"/>
-        <circle cx="512" cy="512" r="340" fill="none" stroke="${preset.glow}" stroke-width="2" stroke-dasharray="16 10" opacity="0.6"/>
-        <polygon points="512,120 780,280 780,740 512,904 244,740 244,280" fill="rgba(0,0,0,0.55)" stroke="${preset.glow}" stroke-width="4"/>
-        <rect x="272" y="442" width="480" height="140" rx="20" fill="rgba(0,0,0,0.75)" stroke="${preset.accent}" stroke-width="3"/>
-        <text x="512" y="528" font-family="DejaVu Sans, Arial, sans-serif" font-size="${logoText.length > 12 ? 44 : 60}" font-weight="900" fill="${preset.text}" text-anchor="middle" letter-spacing="3">${escapeXml(logoText.toUpperCase())}</text>
-        <text x="512" y="570" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="700" fill="${preset.glow}" text-anchor="middle" letter-spacing="5">${escapeXml(preset.title)}</text>
-        <text x="512" y="960" font-family="DejaVu Sans, Arial, sans-serif" font-size="18" font-weight="800" fill="#94a3b8" text-anchor="middle" letter-spacing="4">ALADDIN MD 7T9 · TEAM 7T9</text>
-      </svg>`
-    );
-    const out = await sharp(svg).jpeg({ quality: 92 }).toBuffer();
-    const dataUrl = `data:image/jpeg;base64,${out.toString("base64")}`;
-    return {
-      category: "Image Studio",
-      imageDataUrl: dataUrl,
-      fileDataUrl: dataUrl,
-      fileName: `logo-${styleKey}-${Date.now()}.jpg`,
-      reply: `✨ *Logo Generated (${preset.title})*\n• Style: \`${styleKey}\`\n• Text: *${logoText}*\n• Available styles: cyberpunk, neon, luxury, fire, royal, gold, glass, matrix, cyber, galaxy`,
-    };
-  }
-
   // 1. 30 Heavy Image Section Generators
   if (command in IMAGE_THEMES) {
     const prompt = rawArgs.trim() || user.name || "ALADDIN 7T9";
-    const generated = await generateHeavyThemeArtwork(command, prompt);
+    const imageDataUrl = await generateHeavyThemeArtwork(command, prompt);
     const spec = IMAGE_THEMES[command];
     return {
       category: "Image Studio",
-      imageDataUrl: generated.dataUrl,
-      fileName: `${command}-${Date.now()}.jpg`,
-      reply: `🎨 *${spec.title} Generated*\n• Command: \`${prefix}${command}\`\n• Prompt: *${prompt}*\n• Engine: ${generated.engine}`,
+      imageDataUrl,
+      fileDataUrl: imageDataUrl,
+      fileName: `${command}-${Date.now()}.png`,
+      reply: `🎨 *${spec.title} Generated*\n• Command: \`${prefix}${command}\`\n• Text/Prompt: *${prompt}*`,
     };
   }
 

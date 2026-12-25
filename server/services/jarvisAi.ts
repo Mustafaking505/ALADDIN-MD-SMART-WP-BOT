@@ -12,11 +12,6 @@ import vm from "node:vm";
 import { COMMAND_CATALOG } from "../../src/data/commandCatalog.ts";
 import { ENV } from "../config/env.ts";
 import {
-  BOT_SERVER_PROFILES,
-  benchmarkAllServerProfiles,
-  getActiveServerProfile,
-} from "../config/serverProfiles.ts";
-import {
   getDb,
   getSettingsMap,
   invalidateSettingsCache,
@@ -74,8 +69,68 @@ export interface JarvisActionLog {
   ok: boolean;
 }
 
+export type JarvisModelId =
+  | "auto"
+  | "hydrogen_architect"
+  | "hydrogen_turbo"
+  | "helium_pro"
+  | "flash_lite_sprint";
+
+export interface JarvisModelConfig {
+  id: JarvisModelId;
+  label: string;
+  badge: string;
+  description: string;
+  geminiModel: string;
+  thinkingLevel: ThinkingLevel;
+}
+
+export const JARVIS_MODEL_MODES: JarvisModelConfig[] = [
+  {
+    id: "auto",
+    label: "Auto Smart Router",
+    badge: "5-Model Auto",
+    description: "Automatically routes and fails over across all 5 coding engines with zero downtime",
+    geminiModel: "gemini-4-hydrogen",
+    thinkingLevel: ThinkingLevel.HIGH,
+  },
+  {
+    id: "hydrogen_architect",
+    label: "Code Architect 4.0",
+    badge: "Deep Code",
+    description: "Maximum reasoning accuracy for multi-step bot commands, APIs, and diagnostics",
+    geminiModel: "gemini-4-hydrogen",
+    thinkingLevel: ThinkingLevel.HIGH,
+  },
+  {
+    id: "hydrogen_turbo",
+    label: "Hydrogen Turbo",
+    badge: "Fast Coder",
+    description: "Rapid JavaScript sandbox coding and immediate command upgrades",
+    geminiModel: "gemini-4-hydrogen",
+    thinkingLevel: ThinkingLevel.LOW,
+  },
+  {
+    id: "helium_pro",
+    label: "Helium Precision",
+    badge: "Debug Pro",
+    description: "Sharp logical verification for bug fixing, regex, and WhatsApp handlers",
+    geminiModel: "gemini-helium",
+    thinkingLevel: ThinkingLevel.HIGH,
+  },
+  {
+    id: "flash_lite_sprint",
+    label: "Flash-Lite Instant",
+    badge: "Ultra Fast",
+    description: "Low-latency instant edits, settings toggles, and quick command generation",
+    geminiModel: "gemini-3.5-flash-lite",
+    thinkingLevel: ThinkingLevel.MINIMAL,
+  },
+];
+
 export interface JarvisChatInput {
   message: string;
+  modelId?: string;
   history?: Array<{ role: "user" | "assistant"; text: string }>;
   imageAttachment?: {
     base64: string;
@@ -83,13 +138,13 @@ export interface JarvisChatInput {
     fileName?: string;
   };
   adminLabel?: string;
-  model?: string;
 }
 
 export interface JarvisChatResponse {
   reply: string;
   actionsExecuted: JarvisActionLog[];
   modelUsed: string;
+  modelLabel?: string;
 }
 
 const JARVIS_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
@@ -109,56 +164,6 @@ const JARVIS_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {},
-    },
-  },
-  {
-    name: "inspect_whatsapp_sessions",
-    description:
-      "Inspects all WhatsApp Multi-Device sessions live: status, phone, uptimeStartedAt, messagesHandled, lastError, active server profile & keep-alive interval, and optionally benchmarks all 5 Core + 2 Turbo servers.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        runBenchmark: {
-          type: Type.BOOLEAN,
-          description: "Set true to ping all 5 Core + 2 Turbo servers and measure live latencyMs.",
-        },
-      },
-    },
-  },
-  {
-    name: "inspect_recent_wa_messages",
-    description:
-      "Reads recent WhatsApp inbound/outbound message activity from wa_messages to inspect live chat traffic, commands received, or delivery issues.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        phone: {
-          type: Type.STRING,
-          description: "Optional phone number filter",
-        },
-        direction: {
-          type: Type.STRING,
-          description: "Optional direction filter: 'inbound' or 'outbound'",
-        },
-        limit: {
-          type: Type.NUMBER,
-          description: "Max messages to inspect (default 20, max 50)",
-        },
-      },
-    },
-  },
-  {
-    name: "inspect_server_profiles",
-    description:
-      "Lists all 5 Full-Speed Core servers and 2 High-Speed Turbo server profiles along with the currently active server profile.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        runBenchmark: {
-          type: Type.BOOLEAN,
-          description: "Optional: test live latency across all servers.",
-        },
-      },
     },
   },
   {
@@ -271,9 +276,32 @@ const JARVIS_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: "list_all_custom_commands",
+    description:
+      "Lists every custom or overridden command stored in SQLite (trigger, category, handlerType, enabled, usageCount) with unlimited count.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "manage_sudo_users",
+    description:
+      "Adds, removes, or lists Sudo Admins who have elevated control in WhatsApp bot commands.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: { type: Type.STRING, description: "'list', 'add', or 'remove'" },
+        phone: { type: Type.STRING, description: "Phone number e.g. 923001234567" },
+        label: { type: Type.STRING, description: "Optional display label" },
+      },
+      required: ["action"],
+    },
+  },
+  {
     name: "update_live_settings",
     description:
-      "Updates live bot settings in SQLite and immediately refreshes bot engine, WhatsApp menu, presence, and theme.",
+      "Updates ANY live bot settings in SQLite and immediately refreshes bot engine, WhatsApp menu, presence, reactions, privacy switches, and theme.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -281,15 +309,43 @@ const JARVIS_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         owner_name: { type: Type.STRING },
         prefix: { type: Type.STRING },
         bio: { type: Type.STRING },
+        description: { type: Type.STRING },
+        stickername: { type: Type.STRING },
+        mode: { type: Type.STRING, description: "'public' or 'private'" },
+        delpath: { type: Type.STRING, description: "'inbox' or 'same'" },
         online_status: { type: Type.STRING, description: "'online' or 'offline'" },
+        online: { type: Type.STRING, description: "'true' or 'false'" },
         maintenance_mode: { type: Type.STRING, description: "'true' or 'false'" },
         auto_reply_enabled: { type: Type.STRING, description: "'true' or 'false'" },
+        aladdinmdai_enabled: { type: Type.STRING, description: "'true' or 'false'" },
         alwayson_enabled: { type: Type.STRING, description: "'true' or 'false'" },
         autoreact_enabled: { type: Type.STRING, description: "'true' or 'false'" },
+        autoreact_mode: { type: Type.STRING, description: "'all' or 'inbox' or 'group'" },
+        reactemojis: { type: Type.STRING },
+        owneremojis: { type: Type.STRING },
+        autoread: { type: Type.STRING, description: "'true' or 'false'" },
+        autotyping: { type: Type.STRING, description: "'true' or 'false'" },
+        recording: { type: Type.STRING, description: "'true' or 'false'" },
+        statusview: { type: Type.STRING, description: "'true' or 'false'" },
+        statuslike: { type: Type.STRING, description: "'true' or 'false'" },
+        statusemoji: { type: Type.STRING },
+        mentionreply: { type: Type.STRING, description: "'true' or 'false'" },
+        setmentionreply: { type: Type.STRING },
+        mentionreply_ai: { type: Type.STRING, description: "'true' or 'false'" },
+        welcome_enabled: { type: Type.STRING, description: "'true' or 'false'" },
+        goodbye_enabled: { type: Type.STRING, description: "'true' or 'false'" },
+        antistatus: { type: Type.STRING, description: "'off' or 'delete' or 'warn'" },
+        antilink_mode: { type: Type.STRING, description: "'off' or 'delete' or 'kick' or 'warn'" },
         antidelete_gc: { type: Type.STRING, description: "'true' or 'false'" },
         antidelete_pm: { type: Type.STRING, description: "'true' or 'false'" },
         antiedit_enabled: { type: Type.STRING, description: "'true' or 'false'" },
         antionce_enabled: { type: Type.STRING, description: "'true' or 'false'" },
+        antivv: { type: Type.STRING, description: "'true' or 'false'" },
+        autovv: { type: Type.STRING, description: "'true' or 'false'" },
+        anticall: { type: Type.STRING, description: "'true' or 'false'" },
+        anticallmsg: { type: Type.STRING, description: "'true' or 'false'" },
+        anticallmsg_text: { type: Type.STRING },
+        adminaction: { type: Type.STRING },
         menu_style: { type: Type.STRING, description: "'team79', 'royal_matrix', or 'custom'" },
         custom_menu_template: { type: Type.STRING },
         menu_song_mode: { type: Type.STRING },
@@ -299,11 +355,7 @@ const JARVIS_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         goodbye_message: { type: Type.STRING },
         free_daily_ai_limit: { type: Type.STRING },
         vip_daily_ai_limit: { type: Type.STRING },
-        active_server_profile: {
-          type: Type.STRING,
-          description:
-            "Server profile ID: 'core_sg_7t9', 'core_us_va', 'core_eu_de', 'core_uk_lon', 'core_auto_shield', 'turbo_hyper_race', or 'turbo_nitro_edge'",
-        },
+        youtube_api_key: { type: Type.STRING },
       },
     },
   },
@@ -401,16 +453,44 @@ const ALLOWED_LIVE_SETTING_KEYS = new Set([
   "owner_name",
   "prefix",
   "bio",
+  "description",
+  "stickername",
+  "mode",
+  "delpath",
   "online_status",
+  "online",
   "maintenance_mode",
   "auto_reply_enabled",
+  "aladdinmdai_enabled",
   "alwayson_enabled",
   "autoreact_enabled",
+  "autoreact_mode",
+  "reactemojis",
+  "owneremojis",
+  "autoread",
+  "autotyping",
+  "recording",
+  "statusview",
+  "statuslike",
+  "statusemoji",
+  "mentionreply",
+  "setmentionreply",
+  "mentionreply_ai",
+  "welcome_enabled",
+  "goodbye_enabled",
+  "antistatus",
+  "antilink_mode",
   "antidelete_gc",
   "antidelete_pm",
   "antiedit_enabled",
   "antionce_enabled",
   "viewonce_notice_enabled",
+  "antivv",
+  "autovv",
+  "anticall",
+  "anticallmsg",
+  "anticallmsg_text",
+  "adminaction",
   "menu_style",
   "custom_menu_template",
   "menu_song_mode",
@@ -420,7 +500,7 @@ const ALLOWED_LIVE_SETTING_KEYS = new Set([
   "goodbye_message",
   "free_daily_ai_limit",
   "vip_daily_ai_limit",
-  "active_server_profile",
+  "youtube_api_key",
 ]);
 
 async function executeJarvisTool(
@@ -566,100 +646,6 @@ async function executeJarvisTool(
             ? `Full diagnostics: All systems healthy (DB ${dbLatencyMs}ms)`
             : `Found ${issueSummary.length} issue category(ies)`,
         ok: issueSummary.length === 0,
-      },
-    };
-  }
-
-  if (name === "inspect_whatsapp_sessions") {
-    const settings = await getSettingsMap();
-    const activeServer = getActiveServerProfile(settings);
-    const sessions = getAllWhatsAppSessions().map((s) => ({
-      sessionId: s.sessionId,
-      status: s.status,
-      phone: s.connectedPhone,
-      name: s.connectedName,
-      uptimeStartedAt: s.uptimeStartedAt,
-      updatedAt: s.updatedAt,
-      messagesHandled: s.messagesHandled,
-      lastError: s.lastError,
-    }));
-    const benchmarks = args.runBenchmark ? await benchmarkAllServerProfiles() : undefined;
-    return {
-      result: {
-        totalSessions: sessions.length,
-        connectedCount: sessions.filter((s) => s.status === "connected").length,
-        sessions,
-        activeServer: {
-          id: activeServer.id,
-          name: activeServer.name,
-          tier: activeServer.tier,
-          region: activeServer.region,
-          keepAliveIntervalMs: activeServer.keepAliveIntervalMs,
-          raceMirrors: activeServer.raceMirrors,
-        },
-        benchmarks,
-      },
-      log: {
-        tool: name,
-        summary: `Inspected ${sessions.length} WhatsApp session(s) on ${activeServer.shortLabel}`,
-        ok: true,
-      },
-    };
-  }
-
-  if (name === "inspect_recent_wa_messages") {
-    const phone = String(args.phone || "").replace(/[^0-9]/g, "");
-    const direction = String(args.direction || "").trim().toLowerCase();
-    const limit = Math.min(50, Math.max(1, Number(args.limit || 20)));
-    const conditions: string[] = [];
-    const params: Array<string | number> = [];
-    if (phone) {
-      conditions.push("phone LIKE ?");
-      params.push(`%${phone}%`);
-    }
-    if (direction === "inbound" || direction === "outbound") {
-      conditions.push("direction = ?");
-      params.push(direction);
-    }
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const res = await db.execute({
-      sql: `SELECT id, direction, phone, msg_type, SUBSTR(body, 1, 220) AS body_preview, status, created_at FROM wa_messages ${where} ORDER BY id DESC LIMIT ?`,
-      args: [...params, limit],
-    });
-    return {
-      result: { count: res.rows.length, messages: res.rows },
-      log: {
-        tool: name,
-        summary: `Inspected ${res.rows.length} recent WhatsApp message(s)`,
-        ok: true,
-      },
-    };
-  }
-
-  if (name === "inspect_server_profiles") {
-    const settings = await getSettingsMap();
-    const active = getActiveServerProfile(settings);
-    const benchmarks = args.runBenchmark ? await benchmarkAllServerProfiles() : undefined;
-    return {
-      result: {
-        activeProfileId: active.id,
-        activeProfileName: active.name,
-        profiles: BOT_SERVER_PROFILES.map((p) => ({
-          id: p.id,
-          name: p.name,
-          shortLabel: p.shortLabel,
-          tier: p.tier,
-          region: p.region,
-          speedRating: p.speedRating,
-          keepAliveIntervalMs: p.keepAliveIntervalMs,
-          raceMirrors: p.raceMirrors,
-        })),
-        benchmarks,
-      },
-      log: {
-        tool: name,
-        summary: `Checked ${BOT_SERVER_PROFILES.length} server profiles (active: ${active.shortLabel})`,
-        ok: true,
       },
     };
   }
@@ -813,6 +799,54 @@ async function executeJarvisTool(
     return {
       result: { ok: true, trigger: rawTrigger, handlerType, enabled: Boolean(enabled) },
       log: { tool: name, summary: `Live command .${rawTrigger} (${handlerType}) saved`, ok: true },
+    };
+  }
+
+  if (name === "list_all_custom_commands") {
+    const res = await db.execute(
+      `SELECT trigger, category, handler_type, vip_only, enabled, usage_count, updated_at FROM custom_commands ORDER BY updated_at DESC`
+    );
+    return {
+      result: { total: res.rows.length, commands: res.rows },
+      log: { tool: name, summary: `Listed all ${res.rows.length} custom commands`, ok: true },
+    };
+  }
+
+  if (name === "manage_sudo_users") {
+    const action = String(args.action || "list").toLowerCase();
+    if (action === "list") {
+      const res = await db.execute(`SELECT phone, label, added_by, created_at FROM sudo_users ORDER BY created_at DESC`);
+      return {
+        result: { total: res.rows.length, sudoUsers: res.rows },
+        log: { tool: name, summary: `Listed ${res.rows.length} sudo user(s)`, ok: true },
+      };
+    }
+    const rawPhone = String(args.phone || "");
+    const phone = normalizeWaPairingPhone(rawPhone) || normalizePhone(rawPhone);
+    if (!phone || phone.length < 7) {
+      return {
+        result: { ok: false, error: "Valid phone number required." },
+        log: { tool: name, summary: "Invalid sudo phone number", ok: false },
+      };
+    }
+    if (action === "remove") {
+      const del = await db.execute({ sql: `DELETE FROM sudo_users WHERE phone = ?`, args: [phone] });
+      invalidateUserCache(phone);
+      return {
+        result: { ok: true, removed: (del.rowsAffected || 0) > 0, phone },
+        log: { tool: name, summary: `Removed sudo +${phone}`, ok: true },
+      };
+    }
+    const label = String(args.label || `Sudo ${phone.slice(-4)}`).slice(0, 48);
+    await db.execute({
+      sql: `INSERT INTO sudo_users (phone, label, added_by, created_at) VALUES (?, ?, ?, ?)
+            ON CONFLICT(phone) DO UPDATE SET label = excluded.label`,
+      args: [phone, label, `JARVIS (${adminLabel})`, now],
+    });
+    invalidateUserCache(phone);
+    return {
+      result: { ok: true, added: true, phone, label },
+      log: { tool: name, summary: `Added sudo +${phone} (${label})`, ok: true },
     };
   }
 
@@ -1085,28 +1119,26 @@ export async function runJarvisAiChat(input: JarvisChatInput): Promise<JarvisCha
   const adminLabel = input.adminLabel || "MUSTAFA KING";
   const settings = await getSettingsMap();
 
+  const selectedMode =
+    JARVIS_MODEL_MODES.find((m) => m.id === input.modelId) || JARVIS_MODEL_MODES[0];
+
   const systemInstruction = [
-    `You are **JARVIS AI 7T9**, the private Senior Coding Architect, Vision Intelligence & Live Bot Control Agent of Owners **MUSTAFA KING** and **LAIBA QUEEN** for **${settings.bot_name || "ALADDIN MD𝟽𝟿"}** (Team 7T9).`,
-    `Language style: Match the Owner naturally — speak crisp, clear Roman Urdu / Roman English, Urdu, or English depending on how the Owner writes.`,
-    `Visual Intelligence: If the Owner sends an image (UI screenshot, error photo, code screenshot, meme, banner), analyze every detail carefully before responding or acting.`,
-    ``,
-    `STRICT PRECISION & ZERO-SURPRISE RULES (CRITICAL — OBEY ALWAYS):`,
-    `1. **ONLY CHANGE WHAT THE OWNER EXPLICITLY REQUESTED:**`,
-    `   - NEVER modify settings, commands, shields, users, auto-replies, or clear error logs unless the Owner explicitly asked for that exact action.`,
-    `   - When updating a setting via \`update_live_settings\`, pass ONLY the exact setting key(s) the Owner requested. NEVER alter unrelated settings like \`prefix\`, \`bot_name\`, \`maintenance_mode\`, \`alwayson_enabled\`, \`menu_style\`, or \`auto_reply_enabled\` on your own.`,
-    `   - NEVER call \`heal_and_shield_bot\`, \`manage_bot_user\`, \`send_live_whatsapp_message\`, or \`broadcast_bot_announcement\` unless explicitly requested.`,
-    `2. **READ-ONLY FIRST FOR QUESTIONS / CHECKS:**`,
-    `   - If the Owner greets you, asks a question, or asks to "check / inspect / diagnose / find errors / check disconnect / check servers / check messages", ONLY call read-only tools (\`get_bot_overview\`, \`run_full_bot_diagnostics\`, \`inspect_whatsapp_sessions\`, \`inspect_recent_wa_messages\`, \`inspect_server_profiles\`, \`inspect_command_logs\`, \`list_builtin_commands\`, \`inspect_custom_command\`). Report what you found clearly and ask before making any extra change.`,
-    `3. **PROTECT EXISTING BUILT-IN COMMANDS:**`,
-    `   - Before calling \`upsert_custom_command\`, check \`list_builtin_commands\` or \`inspect_custom_command\`. NEVER overwrite a built-in command unless the Owner explicitly asked to customize/replace that specific command.`,
-    `4. **HONESTY ABOUT CODE vs LIVE DATA:**`,
-    `   - You can live-create/edit custom commands (\`js_sandbox\`, \`template\`, \`api\`), bot settings (including \`active_server_profile\`), users, auto-replies, and run diagnostics/tests.`,
-    `   - You CANNOT edit React UI source files or core Baileys server TypeScript files from inside chat. If the Owner asks for a change that requires core server/UI source editing (not possible via custom commands/settings), tell them honestly and clearly instead of making random unrelated edits.`,
-    ``,
-    `SENIOR CODING & JS_SANDBOX CAPABILITIES:`,
-    `- When asked to create or upgrade a bot command, use \`upsert_custom_command\` with \`handlerType: "js_sandbox"\` and write clean, defensive async JavaScript (validate empty \`rawArgs\` and return usage instructions cleanly).`,
-    `- Available sandbox globals: \`args\`, \`rawArgs\`, \`quotedText\`, \`isGroup\`, \`hasAttachment\`, \`attachmentMime\`, \`user\` ({name, phone, role, level, coins}), \`bot\` ({name, owner, prefix, channel}), \`Math\`, \`JSON\`, \`Date\`, \`URLSearchParams\`, and \`helpers\` (\`fetchJson\`, \`fetchText\`, \`aiText\`, \`svgToImage\`, \`toSmallCaps\`, \`escXml\`, \`random\`, \`randomInt\`, \`pick\`, \`getPublicSettings\`).`,
-    `- Always test newly created/edited commands with \`test_command_live\` right after saving, and fix any error in your JS before replying.`,
+    `You are **JARVIS AI 7T9**, the private Senior Coding Architect, Vision Intelligence & Unlimited Live Bot Control Agent of Owner **MUSTAFA KING** for **${settings.bot_name || "ALADDIN MD𝟽𝟿"}** (Team 7T9).`,
+    `Active Engine Mode: **${selectedMode.label}** (${selectedMode.badge}).`,
+    `Language style: Match the Owner naturally — speak crisp Roman Urdu / Roman English, Urdu, or English depending on how the Owner writes.`,
+    `Visual Intelligence: If the Owner sends an image (UI screenshot, error photo, code screenshot, meme, banner), analyze every detail carefully and act on it.`,
+    `UNLIMITED FULL BOT CONTROL & ONE-SHOT ACCURACY:`,
+    `- You have ZERO command creation limits and ZERO restriction on upgrading, adding, overriding, or removing custom bot commands, sudo users, auto-replies, or live settings.`,
+    `- Whenever the Owner asks to **create or change ANY command**, write complete, clean, bug-free ES2022 async JS via \`upsert_custom_command\` (\`handlerType: "js_sandbox"\`) — handle empty arguments, API failures, and edge cases gracefully so the command works cleanly on the VERY FIRST TRY!`,
+    `- Inside \`js_sandbox\`, you have full globals: \`args\`, \`rawArgs\`, \`quotedText\`, \`isGroup\`, \`hasAttachment\`, \`user\` ({name, phone, role, level, coins}), \`bot\` ({name, owner, prefix, channel}), \`Math\`, \`JSON\`, \`Date\`, \`URLSearchParams\`, and \`helpers\`:`,
+    `  * \`helpers.fetchJson(url, opts?)\` / \`helpers.fetchText(url)\` — fetch live public HTTPS APIs`,
+    `  * \`helpers.aiText(prompt, systemPrompt?)\` — call AI inside a custom command`,
+    `  * \`helpers.svgToImage(svgMarkup)\` — render crisp custom SVG graphics into a real WhatsApp JPEG (\`data:image/jpeg;base64,...\`)`,
+    `  * \`helpers.toSmallCaps(str)\`, \`helpers.escXml(str)\`, \`helpers.randomInt(min, max)\`, \`helpers.pick(arr)\`, \`helpers.getPublicSettings()\``,
+    `  * Return either a formatted WhatsApp string OR \`{ reply: "...", imageDataUrl: await helpers.svgToImage(...) }\`.`,
+    `- FIRST-SHOT VERIFICATION RULE: Right after calling \`upsert_custom_command\`, ALWAYS call \`test_command_live\` (with real arguments!) to verify there are zero runtime errors. If \`test_command_live\` shows an error or empty output, fix the code immediately before answering!`,
+    `- Use \`run_full_bot_diagnostics\`, \`inspect_command_logs\`, \`list_all_custom_commands\`, and \`manage_sudo_users\` whenever the Owner wants audits, repairs, permission updates, or full settings changes.`,
+    `CRITICAL EXECUTION RULE: Do NOT tell the Owner to do it manually — ALWAYS execute the right tools immediately in real time and report exact tested outputs.`,
   ].join("\n");
 
   const contents: Content[] = [];
@@ -1130,17 +1162,34 @@ export async function runJarvisAiChat(input: JarvisChatInput): Promise<JarvisCha
   currentParts.push({
     text:
       input.message.trim() ||
-      "Analyze this attached image carefully and describe what you see.",
+      "Analyze this attached image carefully and execute any needed bot actions.",
   });
   contents.push({ role: "user", parts: currentParts });
 
   const actionsExecuted: JarvisActionLog[] = [];
-  const preferredModel = input.model || "gemini-3.5-flash-lite";
-  const modelsToTry: Array<{ model: string; level: ThinkingLevel }> = [
-    { model: preferredModel, level: ThinkingLevel.HIGH },
-    { model: "gemini-3.5-flash-lite", level: ThinkingLevel.HIGH },
-    { model: "gemini-4-hydrogen", level: ThinkingLevel.HIGH },
+
+  // Build ordered try-chain starting with Owner's chosen AI coding model, with full valid-model failover
+  const baseFailover: Array<{ model: string; level: ThinkingLevel; label: string }> = [
+    { model: "gemini-4-hydrogen", level: ThinkingLevel.HIGH, label: "Code Architect 4.0 (gemini-4-hydrogen)" },
+    { model: "gemini-helium", level: ThinkingLevel.HIGH, label: "Helium Precision (gemini-helium)" },
+    { model: "gemini-4-hydrogen", level: ThinkingLevel.LOW, label: "Hydrogen Turbo (gemini-4-hydrogen)" },
+    { model: "gemini-3.5-flash-lite", level: ThinkingLevel.HIGH, label: "Flash-Lite High (gemini-3.5-flash-lite)" },
+    { model: "gemini-3.5-flash-lite", level: ThinkingLevel.MINIMAL, label: "Flash-Lite Instant (gemini-3.5-flash-lite)" },
   ];
+
+  const modelsToTry =
+    selectedMode.id === "auto"
+      ? baseFailover
+      : [
+          {
+            model: selectedMode.geminiModel,
+            level: selectedMode.thinkingLevel,
+            label: `${selectedMode.label} (${selectedMode.geminiModel})`,
+          },
+          ...baseFailover.filter(
+            (m) => !(m.model === selectedMode.geminiModel && m.level === selectedMode.thinkingLevel)
+          ),
+        ];
 
   let lastErr: unknown;
   for (const cfg of modelsToTry) {
@@ -1148,7 +1197,7 @@ export async function runJarvisAiChat(input: JarvisChatInput): Promise<JarvisCha
       const workingContents: Content[] = [...contents];
       let finalReply = "";
 
-      for (let step = 0; step < 25; step++) {
+      for (let step = 0; step < 30; step++) {
         const response = await ai.models.generateContent({
           model: cfg.model,
           contents: workingContents,
@@ -1193,6 +1242,7 @@ export async function runJarvisAiChat(input: JarvisChatInput): Promise<JarvisCha
           reply: finalReply,
           actionsExecuted,
           modelUsed: cfg.model,
+          modelLabel: cfg.label,
         };
       }
       if (actionsExecuted.length > 0) {
@@ -1200,6 +1250,7 @@ export async function runJarvisAiChat(input: JarvisChatInput): Promise<JarvisCha
           reply: actionsExecuted.map((a) => `${a.ok ? "✅" : "⚠️"} ${a.summary}`).join("\n"),
           actionsExecuted,
           modelUsed: cfg.model,
+          modelLabel: cfg.label,
         };
       }
     } catch (err) {
@@ -1221,6 +1272,7 @@ export async function runJarvisAiChat(input: JarvisChatInput): Promise<JarvisCha
   return {
     reply: "JARVIS AI 7T9 could not generate a response right now. Please try again.",
     actionsExecuted,
-    modelUsed: "gemini-3.5-flash-lite",
+    modelUsed: selectedMode.geminiModel,
+    modelLabel: selectedMode.label,
   };
 }

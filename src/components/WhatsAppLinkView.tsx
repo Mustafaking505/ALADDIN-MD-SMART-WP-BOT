@@ -6,7 +6,6 @@ import {
   Copy,
   Cpu,
   ExternalLink,
-  Globe2,
   KeyRound,
   Link2Off,
   Lock,
@@ -16,8 +15,11 @@ import {
   Send,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Wifi,
 } from "lucide-react";
+import { MobileAlertButton } from "./PWAControls";
+import { showSystemBarNotification } from "../hooks/usePWA";
 import { handle3DTiltLeave, handle3DTiltMove } from "../utils/scroll3d";
 import type { AuthState } from "../types/bot";
 
@@ -60,31 +62,12 @@ interface WhatsAppLinkViewProps {
   onRefreshOverview?: () => void;
   onAuthenticated: (auth: AuthState) => void;
   onAuthExpired: () => void;
+  mobileAlerts?: {
+    notifPerm: NotificationPermission;
+    alertsBusy: boolean;
+    onEnable: () => Promise<{ ok: boolean; message: string }>;
+  };
 }
-
-const COUNTRY_CODES: Array<{ code: string; label: string; example: string }> = [
-  { code: "92", label: "Pakistan (+92)", example: "3113921794" },
-  { code: "91", label: "India (+91)", example: "9876543210" },
-  { code: "971", label: "UAE (+971)", example: "501234567" },
-  { code: "966", label: "Saudi Arabia (+966)", example: "501234567" },
-  { code: "44", label: "UK (+44)", example: "7700900123" },
-  { code: "1", label: "USA / Canada (+1)", example: "4155550132" },
-  { code: "880", label: "Bangladesh (+880)", example: "1712345678" },
-  { code: "62", label: "Indonesia (+62)", example: "81234567890" },
-  { code: "60", label: "Malaysia (+60)", example: "123456789" },
-  { code: "90", label: "Turkey (+90)", example: "5012345678" },
-  { code: "49", label: "Germany (+49)", example: "15123456789" },
-  { code: "33", label: "France (+33)", example: "612345678" },
-  { code: "234", label: "Nigeria (+234)", example: "8012345678" },
-  { code: "20", label: "Egypt (+20)", example: "1001234567" },
-  { code: "27", label: "South Africa (+27)", example: "821234567" },
-  { code: "974", label: "Qatar (+974)", example: "33123456" },
-  { code: "965", label: "Kuwait (+965)", example: "50123456" },
-  { code: "968", label: "Oman (+968)", example: "92123456" },
-  { code: "973", label: "Bahrain (+973)", example: "36123456" },
-  { code: "61", label: "Australia (+61)", example: "412345678" },
-  { code: "custom", label: "Other / Full Intl", example: "923113921794" },
-];
 
 const STORAGE_KEY = "aladdin_wa_sessions_v2";
 const WA_UNLOCK_STORAGE_KEY = "aladdin_wa_unlock_token";
@@ -112,30 +95,16 @@ function saveStoredSessions(list: StoredBrowserSession[]) {
   }
 }
 
-function buildFullWhatsAppDigits(countryCode: string, rawInput: string): string {
-  const digits = rawInput.replace(/\D/g, "");
-  if (!digits) return "";
-  if (countryCode === "custom") {
-    return digits.startsWith("00") ? digits.slice(2) : digits;
-  }
-  const strippedLeading = digits.replace(/^0+/, "");
-  if (!strippedLeading) return "";
-  if (strippedLeading.startsWith(countryCode) && strippedLeading.length >= countryCode.length + 7) {
-    return strippedLeading;
-  }
-  return `${countryCode}${strippedLeading}`;
-}
-
 function formatStatusText(s: WaMdSessionState): string {
   switch (s.status) {
     case "connected":
       return `Connected (${s.connectedName || "WhatsApp"} · +${s.connectedPhone || ""})`;
     case "pairing_ready":
-      return "ALADDIN Pairing Code Ready — Enter on Phone";
+      return "Pairing Code Ready — Enter on Phone";
     case "qr_ready":
       return "QR Code Ready — Scan in Linked Devices";
     case "connecting":
-      return "Connecting & Generating ALADDIN Code...";
+      return "Connecting & Generating Code...";
     case "logged_out":
       return "Logged Out";
     case "error":
@@ -158,6 +127,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
   waConnectLocked: waConnectLockedProp = false,
   onRefreshOverview,
   onAuthExpired,
+  mobileAlerts,
 }) => {
   const [storedSessions, setStoredSessions] = useState<StoredBrowserSession[]>(() =>
     loadStoredSessions()
@@ -172,10 +142,8 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
     () => loadStoredSessions()[0]?.sessionId || null
   );
 
-  const [countryCode, setCountryCode] = useState("92");
   const [pairingPhone, setPairingPhone] = useState("");
   const [busy, setBusy] = useState(false);
-  const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showQrFallback, setShowQrFallback] = useState(false);
   const [notice, setNotice] = useState("");
@@ -197,24 +165,13 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
     "Hello! ALADDIN MD 7T9 is live on your WhatsApp. Send .menu or .owner to test!"
   );
 
-  const unlinkedBlockRef = useRef<Map<string, number>>(new Map());
-
   useEffect(() => {
     setServerWaLocked(waConnectLockedProp);
   }, [waConnectLockedProp]);
 
   const needsWaUnlock = serverWaLocked && !auth.token && !waUnlockToken;
-  const selectedCountry = useMemo(
-    () => COUNTRY_CODES.find((c) => c.code === countryCode) || COUNTRY_CODES[0],
-    [countryCode]
-  );
-  const fullNormalizedNumber = useMemo(
-    () => buildFullWhatsAppDigits(countryCode, pairingPhone),
-    [countryCode, pairingPhone]
-  );
 
   const upsertStoredSession = useCallback((entry: StoredBrowserSession) => {
-    unlinkedBlockRef.current.delete(entry.sessionId);
     setStoredSessions((prev) => {
       const filtered = prev.filter((s) => s.sessionId !== entry.sessionId);
       const next = [entry, ...filtered];
@@ -229,16 +186,6 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       saveStoredSessions(next);
       return next;
     });
-  }, []);
-
-  const isRecentlyUnlinked = useCallback((sessionId: string): boolean => {
-    const until = unlinkedBlockRef.current.get(sessionId);
-    if (!until) return false;
-    if (Date.now() > until) {
-      unlinkedBlockRef.current.delete(sessionId);
-      return false;
-    }
-    return true;
   }, []);
 
   const fetchAllStatus = useCallback(async () => {
@@ -261,20 +208,10 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
         } else if (admRes.ok) {
           const admData = (await admRes.json()) as { sessions?: WaMdSessionState[] };
           if (Array.isArray(admData.sessions)) {
-            const freshAdmin = admData.sessions.filter((s) => !isRecentlyUnlinked(s.sessionId));
-            setAdminSessions(freshAdmin);
+            setAdminSessions(admData.sessions);
             const map: Record<string, WaMdSessionState> = {};
-            for (const s of freshAdmin) map[s.sessionId] = s;
-            setTrackedStates((prev) => {
-              const next: Record<string, WaMdSessionState> = {};
-              const adminIds = new Set(freshAdmin.map((s) => s.sessionId));
-              for (const [k, v] of Object.entries(prev)) {
-                if (!isRecentlyUnlinked(k) && (adminIds.has(k) || storedSessions.some((st) => st.sessionId === k))) {
-                  next[k] = v;
-                }
-              }
-              return { ...next, ...map };
-            });
+            for (const s of admData.sessions) map[s.sessionId] = s;
+            setTrackedStates((prev) => ({ ...prev, ...map }));
           }
         }
       } else {
@@ -282,10 +219,8 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       }
 
       if (storedSessions.length > 0 && !needsWaUnlock) {
-        const staleIds: string[] = [];
         const results = await Promise.all(
           storedSessions.map(async (item) => {
-            if (isRecentlyUnlinked(item.sessionId)) return null;
             try {
               const r = await fetch(`/api/whatsapp-md/sessions/${encodeURIComponent(item.sessionId)}`, {
                 headers: {
@@ -304,40 +239,17 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
                 }
                 return null;
               }
-              if (r.status === 404) {
-                staleIds.push(item.sessionId);
-                return null;
-              }
               if (!r.ok) return null;
-              const parsed = (await r.json()) as WaMdSessionState;
-              if (parsed.status === "logged_out") {
-                staleIds.push(item.sessionId);
-                return null;
-              }
-              return parsed;
+              return (await r.json()) as WaMdSessionState;
             } catch {
               return null;
             }
           })
         );
-
-        if (staleIds.length > 0) {
-          setStoredSessions((prev) => {
-            const next = prev.filter((s) => !staleIds.includes(s.sessionId));
-            saveStoredSessions(next);
-            return next;
-          });
-        }
-
         setTrackedStates((prev) => {
           const next = { ...prev };
-          for (const deadId of staleIds) {
-            delete next[deadId];
-          }
           for (const st of results) {
-            if (st && !isRecentlyUnlinked(st.sessionId)) {
-              next[st.sessionId] = st;
-            }
+            if (st) next[st.sessionId] = st;
           }
           return next;
         });
@@ -345,7 +257,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
     } catch {
       // Ignore transient poll errors
     }
-  }, [auth.token, isRecentlyUnlinked, needsWaUnlock, onAuthExpired, storedSessions, waUnlockToken]);
+  }, [auth.token, needsWaUnlock, onAuthExpired, storedSessions, waUnlockToken]);
 
   const hasPendingPairing = useMemo(
     () =>
@@ -354,6 +266,35 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       ),
     [trackedStates]
   );
+
+  const prevStatusMapRef = useRef<Record<string, WaStatus>>({});
+
+  useEffect(() => {
+    const prev = prevStatusMapRef.current;
+    const nextMap: Record<string, WaStatus> = {};
+    for (const s of Object.values(trackedStates)) {
+      nextMap[s.sessionId] = s.status;
+      const before = prev[s.sessionId];
+      if (before && before !== s.status) {
+        if (s.status === "connected") {
+          void showSystemBarNotification({
+            title: "ALADDIN MD 7T9 · WhatsApp Online",
+            body: `Device +${s.connectedPhone || s.sessionId.replace(/^n_/, "")} is connected 24/7.`,
+            tag: `wa-state-${s.sessionId}`,
+            type: "wa_connected",
+          });
+        } else if (s.status === "logged_out" || s.status === "error") {
+          void showSystemBarNotification({
+            title: `ALADDIN MD 7T9 · ${s.status === "logged_out" ? "Device Unlinked" : "Session Alert"}`,
+            body: s.lastError || `Session ${s.sessionId.replace(/^n_/, "+")} status: ${s.status}.`,
+            tag: `wa-state-${s.sessionId}`,
+            type: "wa_disconnected",
+          });
+        }
+      }
+    }
+    prevStatusMapRef.current = nextMap;
+  }, [trackedStates]);
 
   useEffect(() => {
     fetchAllStatus();
@@ -410,18 +351,13 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
     const byId = new Map<string, WaMdSessionState>();
     if (auth.token) {
       for (const s of adminSessions) {
-        if (!isRecentlyUnlinked(s.sessionId) && s.status !== "logged_out") {
-          byId.set(s.sessionId, s);
-        }
+        byId.set(s.sessionId, s);
       }
     }
     for (const item of storedSessions) {
-      if (isRecentlyUnlinked(item.sessionId)) continue;
       const state = trackedStates[item.sessionId];
       if (state) {
-        if (state.status !== "logged_out") {
-          byId.set(item.sessionId, state);
-        }
+        byId.set(item.sessionId, state);
       } else {
         byId.set(item.sessionId, {
           sessionId: item.sessionId,
@@ -436,7 +372,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       }
     }
     return Array.from(byId.values());
-  }, [adminSessions, auth.token, isRecentlyUnlinked, storedSessions, trackedStates]);
+  }, [adminSessions, auth.token, storedSessions, trackedStates]);
 
   const activeSession = useMemo(() => {
     if (activeSessionId) {
@@ -452,13 +388,14 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
 
   async function startPairingCode(e: React.FormEvent) {
     e.preventDefault();
-    const digits = fullNormalizedNumber;
-    if (digits.length < 10 || digits.length > 15) {
-      setNotice("Select your country code and enter a valid WhatsApp number.");
+    const digits = pairingPhone.replace(/\D/g, "");
+    if (digits.length < 10) {
+      setNotice("Enter a valid WhatsApp number (e.g. 03113921794 or 923113921794).");
       return;
     }
 
-    const expectedId = `n_${digits}`;
+    const normalized = digits.startsWith("0") && digits.length >= 10 ? `92${digits.slice(1)}` : digits;
+    const expectedId = `n_${normalized}`;
     const existingCreds = storedSessions.find((s) => s.sessionId === expectedId);
 
     setBusy(true);
@@ -501,7 +438,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       upsertStoredSession({
         sessionId: session.sessionId,
         clientToken,
-        phoneLabel: digits,
+        phoneLabel: normalized,
       });
       setTrackedStates((prev) => ({ ...prev, [session.sessionId]: session }));
       setActiveSessionId(session.sessionId);
@@ -510,7 +447,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       if (session.lastError) {
         setNotice(session.lastError);
       } else if (!session.pairingCode && session.status !== "connected") {
-        setNotice("Generating your ALADDIN pairing code — it will appear below in a couple of seconds.");
+        setNotice("Generating your ALD pairing code — it will appear below in a couple of seconds.");
       }
     } catch {
       setNotice("Error connecting to the server for pairing code generation.");
@@ -560,27 +497,9 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
   }
 
   async function handleDisconnect(sessionId: string, logout = true) {
-    setUnlinkingId(sessionId);
+    setBusy(true);
     setNotice("");
     const creds = storedSessions.find((s) => s.sessionId === sessionId);
-
-    if (logout) {
-      unlinkedBlockRef.current.set(sessionId, Date.now() + 8000);
-      removeStoredSession(sessionId);
-      setAdminSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
-      setTrackedStates((prev) => {
-        const next = { ...prev };
-        delete next[sessionId];
-        return next;
-      });
-      if (activeSessionId === sessionId) {
-        setActiveSessionId(null);
-      }
-      if (testTargetSessionId === sessionId) {
-        setTestTargetSessionId(null);
-      }
-    }
-
     try {
       const res = await fetch(`/api/whatsapp-md/sessions/${encodeURIComponent(sessionId)}/disconnect`, {
         method: "POST",
@@ -592,24 +511,31 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
         },
         body: JSON.stringify({ logout, clientToken: creds?.clientToken }),
       });
+      const data = await res.json();
       if (res.status === 423) {
         setServerWaLocked(true);
         setWaUnlockToken("");
-        setNotice("Connect WhatsApp requires the access password.");
+        setNotice(data.error || "Connect WhatsApp requires the access password.");
         return;
       }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok && res.status !== 404) {
-        setNotice(data.error || "Session removed from your device list.");
-      } else {
-        setNotice(logout ? "Number unlinked & removed cleanly." : "Session paused.");
+      if (!res.ok) {
+        setNotice(data.error || "Failed to unlink session.");
+        return;
       }
-      onRefreshOverview?.();
-      void fetchAllStatus();
-    } catch {
-      setNotice("Number removed from your device list.");
+      if (logout) {
+        removeStoredSession(sessionId);
+        setTrackedStates((prev) => {
+          const next = { ...prev };
+          delete next[sessionId];
+          return next;
+        });
+      } else {
+        setTrackedStates((prev) => ({ ...prev, [sessionId]: data }));
+      }
+      setNotice(logout ? "Device unlinked & session cleared." : "Session paused.");
+      fetchAllStatus();
     } finally {
-      setUnlinkingId(null);
+      setBusy(false);
     }
   }
 
@@ -684,41 +610,51 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
 
   return (
     <div className="space-y-6 max-w-5xl w-full mx-auto">
-      {/* Heavy-Duty Armored Hero */}
+      {/* 3D Sea Green + Black Shadow Hero */}
       <div
         onMouseMove={handle3DTiltMove}
         onMouseLeave={handle3DTiltLeave}
-        className="scroll-3d-section is-in-view tilt-3d-surface rounded-2xl glass-panel glass-hero-sheen overflow-hidden grid grid-cols-1 md:grid-cols-12"
+        className="scroll-3d-section tilt-3d-surface rounded-2xl glass-panel glass-hero-sheen overflow-hidden grid grid-cols-1 md:grid-cols-12"
       >
-        <div className="md:col-span-5 relative min-h-[210px] bg-[#020504]/60 overflow-hidden">
+        <div className="md:col-span-5 relative min-h-[200px] bg-[#010403] overflow-hidden">
           <img
             src={`/api/public/bot-image?v=${encodeURIComponent(botImgVersion)}`}
             alt="ALADDIN MD 7T9 Royal Emblem"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover float-3d-gentle"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#030a07]/85 via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-[#06120d]/85 pointer-events-none" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#020605] via-transparent to-transparent md:bg-gradient-to-r md:from-transparent md:to-[#040e0b]" />
         </div>
 
         <div className="md:col-span-7 p-6 flex flex-col items-center justify-center text-center gap-4">
           <div className="flex flex-col items-center gap-2 max-w-xl mx-auto">
-            <div className="text-xs font-semibold text-emerald-300">
-              ALADDIN MD 7T9 · Multi-Device Cloud Engine
+            <div className="flex items-center justify-center gap-2 text-xs font-semibold text-emerald-300">
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>ALADDIN MD 7T9 · Multi-Device 24/7 Cloud Engine</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold text-white leading-snug">
-              Connect Unlimited WhatsApp Numbers — Fast ALADDIN Pairing
+              Connect Unlimited WhatsApp Numbers — Fast ALD Pairing
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed">
               Unlimited users can each link their own WhatsApp number independently and keep 24/7 automated replies, stacked .menu + Theme Song + Official Channel link, .down universal video downloader, .reactst status auto-react, free .igm AI art, and .sv status saver running 24/7.
             </p>
-            <button
-              type="button"
-              onClick={fetchAllStatus}
-              className="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-emerald-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh Status
-            </button>
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={fetchAllStatus}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-emerald-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh Status
+              </button>
+              {mobileAlerts && (
+                <MobileAlertButton
+                  notifPerm={mobileAlerts.notifPerm}
+                  alertsBusy={mobileAlerts.alertsBusy}
+                  onEnable={mobileAlerts.onEnable}
+                />
+              )}
+            </div>
           </div>
 
           <div className="w-full pt-3 border-t border-emerald-400/15 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-slate-300 tabular-nums">
@@ -731,7 +667,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
               <ShieldCheck className="w-3.5 h-3.5 text-teal-300" />
               Unlimited Users · Private Numbers
             </span>
-            <span>Owners: LAIBA QUEEN · MUSTAFA KING</span>
+            <span>Owner: MUSTAFA KING</span>
           </div>
         </div>
       </div>
@@ -742,11 +678,11 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
         </div>
       )}
 
-      {/* Primary Workflow: Country Code + ALADDIN Pairing */}
+      {/* Primary Workflow: Open Unlimited Multi-User ALD Number Pairing (or Lock Gate if Owner enables it) */}
       {needsWaUnlock ? (
-        <div className="scroll-3d-section is-in-view p-6 rounded-2xl glass-panel space-y-4 border-emerald-400/35">
+        <div className="scroll-3d-section p-6 rounded-2xl glass-panel space-y-4 border-emerald-400/35">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl glass-card-3d flex items-center justify-center text-emerald-300 shrink-0">
+            <div className="w-11 h-11 rounded-xl glass-card-3d flex items-center justify-center text-emerald-300 shrink-0 emerald-halo-pulse">
               <Lock className="w-5 h-5" />
             </div>
             <div>
@@ -777,154 +713,129 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
           </form>
         </div>
       ) : (
-        <div className="scroll-3d-section is-in-view p-6 rounded-2xl glass-panel space-y-4">
-          <div className="flex flex-col items-center text-center gap-3">
-            <div className="w-11 h-11 rounded-xl glass-card-3d flex items-center justify-center text-emerald-300 shrink-0">
-              <KeyRound className="w-5 h-5" />
+      <div className="scroll-3d-section p-6 rounded-2xl glass-panel space-y-4">
+        <div className="flex flex-col items-center text-center gap-3">
+          <div className="w-11 h-11 rounded-xl glass-card-3d flex items-center justify-center text-emerald-300 shrink-0 emerald-halo-pulse">
+            <KeyRound className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-base sm:text-lg font-semibold text-white">
+              Add New WhatsApp Number (ALD Pairing Code)
+            </h3>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Enter any WhatsApp number with country code
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowQrFallback((s) => !s)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl btn-3d-obsidian text-xs font-medium text-emerald-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            {showQrFallback ? "Hide QR Option" : "QR Option"}
+          </button>
+        </div>
+
+        <form onSubmit={startPairingCode} className="flex flex-col sm:flex-row gap-3 max-w-2xl mx-auto w-full">
+          <input
+            type="text"
+            value={pairingPhone}
+            onChange={(e) => setPairingPhone(e.target.value)}
+            placeholder="03113921794 or 923113921794"
+            className="flex-1 px-4 py-3 rounded-xl glass-input text-sm text-white font-mono text-center sm:text-left focus:outline-none focus:border-emerald-400/70"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="px-6 py-3 rounded-xl glass-cta-btn text-sm font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {busy ? "Generating ALD Code..." : "Generate ALD Code"}
+          </button>
+        </form>
+
+        <p className="text-[10px] text-slate-400 text-center leading-tight">
+          unlimited users supported — your custom ALD code generates automatically below.
+        </p>
+
+        {activeSession?.status === "connecting" && !activeSession?.pairingCode && (
+          <div className="p-5 rounded-2xl glass-card-3d border-emerald-400/35 text-center space-y-2">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-300">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Connecting to WhatsApp Multi-Device &amp; generating ALD Pairing Code...</span>
             </div>
-            <div>
-              <h3 className="text-base sm:text-lg font-semibold text-white">
-                Add New WhatsApp Number (ALADDIN Pairing Code)
-              </h3>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Select your country code and enter your WhatsApp phone number
-              </p>
+            <p className="text-xs text-slate-400">
+              Session {activeSession.sessionId.replace(/^n_/, "+")} — code will appear automatically within a few seconds.
+            </p>
+          </div>
+        )}
+
+        {activeSession?.status === "error" && !activeSession?.pairingCode && activeSession?.lastError && (
+          <div className="p-4 rounded-2xl bg-red-950/40 border border-red-500/35 text-xs text-red-200 space-y-2">
+            <div className="font-semibold text-red-300">Pairing Notice</div>
+            <p>{activeSession.lastError}</p>
+          </div>
+        )}
+
+        {activeSession?.pairingCode && (
+          <div className="p-6 rounded-2xl glass-card-3d border-emerald-400/50 text-center space-y-3 emerald-halo-pulse">
+            <div className="text-xs text-emerald-300 font-medium">
+              ALADDIN MD 7T9 Pairing Code ({activeSession.sessionId.replace(/^n_/, "+")})
+            </div>
+            <div className="text-3xl sm:text-4xl font-mono font-bold tracking-[0.2em] text-white select-all tabular-nums">
+              {activeSession.pairingCode}
             </div>
             <button
               type="button"
-              onClick={() => setShowQrFallback((s) => !s)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl btn-3d-obsidian text-xs font-medium text-emerald-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => copyCode(activeSession.sessionId, activeSession.pairingCode!)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl glass-cta-btn text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <QrCode className="w-3.5 h-3.5" />
-              {showQrFallback ? "Hide QR Option" : "QR Option"}
+              {copiedId === activeSession.sessionId ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedId === activeSession.sessionId ? "Copied!" : "Copy Code"}
             </button>
-          </div>
-
-          <form onSubmit={startPairingCode} className="space-y-2.5 max-w-3xl mx-auto w-full">
-            <div className="flex flex-col sm:flex-row gap-2.5 w-full">
-              <div className="relative sm:w-56 shrink-0">
-                <Globe2 className="w-4 h-4 text-emerald-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <select
-                  value={countryCode}
-                  onChange={(e) => setCountryCode(e.target.value)}
-                  aria-label="Select country code"
-                  className="w-full h-full pl-9 pr-3 py-3 rounded-xl glass-input text-xs sm:text-sm text-white font-medium focus:outline-none focus:border-emerald-400/70 cursor-pointer"
-                >
-                  {COUNTRY_CODES.map((c) => (
-                    <option key={c.code} value={c.code} className="bg-[#04100c] text-white">
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <input
-                type="tel"
-                value={pairingPhone}
-                onChange={(e) => setPairingPhone(e.target.value)}
-                placeholder={`e.g. ${selectedCountry.example}`}
-                className="flex-1 px-4 py-3 rounded-xl glass-input text-sm text-white font-mono text-center sm:text-left focus:outline-none focus:border-emerald-400/70"
-              />
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-6 py-3 rounded-xl glass-cta-btn text-sm font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                {busy ? "Generating ALADDIN Code..." : "Generate ALADDIN Code"}
-              </button>
-            </div>
-
-            {fullNormalizedNumber.length >= 6 && (
-              <div className="text-center text-xs text-emerald-300/90 font-mono tabular-nums">
-                Target Number: +{fullNormalizedNumber}
-              </div>
-            )}
-          </form>
-
-          <p className="text-[11px] text-slate-400 text-center leading-tight">
-            Unlimited users supported — your custom ALADDIN pairing code appears automatically below.
-          </p>
-
-          {activeSession?.status === "connecting" && !activeSession?.pairingCode && (
-            <div className="p-5 rounded-2xl glass-card-3d border-emerald-400/35 text-center space-y-2">
-              <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Connecting to WhatsApp Multi-Device &amp; generating ALADDIN Pairing Code...</span>
-              </div>
-              <p className="text-xs text-slate-400 tabular-nums">
-                Session {activeSession.sessionId.replace(/^n_/, "+")} — code will appear automatically within a few seconds.
+            <div className="pt-2 text-xs text-slate-300 space-y-1">
+              <p>
+                1. Open WhatsApp on your phone &rarr; <strong>Linked Devices</strong> &rarr;{" "}
+                <strong>Link a Device</strong>
+              </p>
+              <p>
+                2. Tap <strong>&ldquo;Link with phone number instead&rdquo;</strong> at the bottom
+                and enter this pairing code
               </p>
             </div>
-          )}
+          </div>
+        )}
 
-          {activeSession?.status === "error" && !activeSession?.pairingCode && activeSession?.lastError && (
-            <div className="p-4 rounded-2xl bg-red-950/40 border border-red-500/35 text-xs text-red-200 space-y-2">
-              <div className="font-semibold text-red-300">Pairing Notice</div>
-              <p>{activeSession.lastError}</p>
-            </div>
-          )}
-
-          {activeSession?.pairingCode && (
-            <div className="p-6 rounded-2xl glass-card-3d border-emerald-400/50 text-center space-y-3">
-              <div className="text-xs text-emerald-300 font-medium">
-                ALADDIN MD 7T9 Pairing Code ({activeSession.sessionId.replace(/^n_/, "+")})
+        {showQrFallback && (
+          <div className="pt-4 border-t border-emerald-400/15 space-y-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={startQrLink}
+              className="px-4 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-slate-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Generate QR Code Session
+            </button>
+            {activeSession?.qrDataUrl && (
+              <div className="p-3 rounded-xl bg-white inline-block shadow-xl">
+                <img
+                  src={activeSession.qrDataUrl}
+                  alt="WhatsApp QR Code"
+                  className="w-52 h-52"
+                />
               </div>
-              <div className="text-3xl sm:text-4xl font-mono font-bold tracking-[0.18em] text-white select-all tabular-nums">
-                {activeSession.pairingCode}
-              </div>
-              <button
-                type="button"
-                onClick={() => copyCode(activeSession.sessionId, activeSession.pairingCode!)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl glass-cta-btn text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedId === activeSession.sessionId ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                {copiedId === activeSession.sessionId ? "Copied!" : "Copy Code"}
-              </button>
-              <div className="pt-2 text-xs text-slate-300 space-y-1">
-                <p>
-                  1. Open WhatsApp on your phone &rarr; <strong>Linked Devices</strong> &rarr;{" "}
-                  <strong>Link a Device</strong>
-                </p>
-                <p>
-                  2. Tap <strong>&ldquo;Link with phone number instead&rdquo;</strong> at the bottom
-                  and enter this pairing code
-                </p>
-              </div>
-            </div>
-          )}
-
-          {showQrFallback && (
-            <div className="pt-4 border-t border-emerald-400/15 space-y-3 text-center">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={startQrLink}
-                className="px-4 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-slate-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Generate QR Code Session
-              </button>
-              {activeSession?.qrDataUrl && (
-                <div className="p-3 rounded-xl bg-white inline-block shadow-xl">
-                  <img
-                    src={activeSession.qrDataUrl}
-                    alt="WhatsApp QR Code"
-                    className="w-52 h-52"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
+      </div>
       )}
 
-      {/* Linked Devices List — Instant Unlink Removal */}
+      {/* Your Own Browser-Linked Devices (or All Sessions for Logged-In Owner Only) */}
       {visibleSessions.length > 0 && (
-        <div className="scroll-3d-section is-in-view p-6 rounded-2xl glass-panel space-y-4">
+        <div className="scroll-3d-section p-6 rounded-2xl glass-panel space-y-4">
           <div className="flex items-center justify-between gap-4">
             <h3 className="text-sm font-semibold text-white">
               {auth.token ? "All Active Multi-Device Sessions (Owner View)" : "Your Linked WhatsApp Devices"}
@@ -938,7 +849,6 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
             {visibleSessions.map((sess) => {
               const isConnected = sess.status === "connected";
               const isTesting = testTargetSessionId === sess.sessionId;
-              const isUnlinking = unlinkingId === sess.sessionId;
               return (
                 <div
                   key={sess.sessionId}
@@ -985,7 +895,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
                         !sess.pairingCode && (
                           <button
                             type="button"
-                            disabled={busy || isUnlinking}
+                            disabled={busy}
                             onClick={() => handleReconnect(sess.sessionId)}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-emerald-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
                           >
@@ -1007,12 +917,12 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
                       )}
                       <button
                         type="button"
-                        disabled={busy || isUnlinking}
+                        disabled={busy}
                         onClick={() => handleDisconnect(sess.sessionId, true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-danger text-xs font-semibold text-red-200 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-danger text-xs font-semibold text-red-200 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Link2Off className="w-3.5 h-3.5" />
-                        {isUnlinking ? "Removing..." : "Unlink"}
+                        Unlink
                       </button>
                     </div>
                   </div>
@@ -1027,7 +937,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
                         value={testTo}
                         onChange={(e) => setTestTo(e.target.value)}
                         required
-                        placeholder="Recipient phone (e.g. 923113921794)"
+                        placeholder="Recipient phone (e.g. 03113921794)"
                         className="px-3 py-2 rounded-xl glass-input text-xs text-white font-mono"
                       />
                       <input
@@ -1053,19 +963,20 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
         </div>
       )}
 
-      {/* About ALADDIN MD 7T9 Showcase */}
-      <section className="scroll-3d-section is-in-view p-6 rounded-2xl glass-about-3d space-y-5">
+      {/* 3D Sea Green + Black Shadow About ALADDIN MD 7T9 Showcase */}
+      <section className="scroll-3d-section p-6 rounded-2xl glass-about-3d space-y-5">
         <div className="flex flex-col items-center text-center gap-3 border-b border-emerald-400/15 pb-5 max-w-3xl mx-auto">
-          <div className="text-xs font-semibold text-emerald-300">
-            About ALADDIN MD 7T9 · Team 7T9
+          <div className="text-xs font-semibold text-emerald-300 flex items-center justify-center gap-2">
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>About ALADDIN MD 7T9 · Team 7T9</span>
           </div>
           <h3 className="text-lg font-bold text-white">
             24/7 Cloud Multi-Device WhatsApp Automation
           </h3>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Built and maintained by Owners <strong className="text-white">LAIBA QUEEN</strong> &amp;{" "}
-            <strong className="text-white">MUSTAFA KING</strong> (Owner Contact:{" "}
-            <span className="font-mono text-emerald-300">03113921794</span>). Unlimited WhatsApp numbers can link independently—sessions remain persisted on the server and keep replying 24/7.
+            Built and maintained by Owner <strong className="text-white">MUSTAFA KING</strong>{" "}
+            (Owner Contact:{" "}
+            <span className="font-mono text-emerald-300">03113921794</span>). Unlimited WhatsApp numbers can link independently—sessions remain persisted on the server and keep replying 24/7 even when your browser is closed.
           </p>
           <a
             href="https://whatsapp.com/channel/0029Vb9N5UCKwqSWWvDP393X"
@@ -1142,7 +1053,7 @@ export const WhatsAppLinkView: React.FC<WhatsAppLinkViewProps> = ({
       </section>
 
       {/* Usage & 24/7 Guide */}
-      <div className="scroll-3d-section is-in-view p-5 rounded-2xl glass-panel border-emerald-400/25 space-y-2.5 text-center">
+      <div className="scroll-3d-section p-5 rounded-2xl glass-panel border-emerald-400/25 space-y-2.5 text-center">
         <div className="flex items-center justify-center gap-2 text-sm font-semibold text-emerald-300">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>ALADDIN MD 7T9 · Multi-Device 24/7 Mode &amp; Owner Support (03113921794)</span>

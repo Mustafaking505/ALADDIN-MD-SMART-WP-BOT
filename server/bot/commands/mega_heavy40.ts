@@ -7,10 +7,15 @@ import { generateFreeAiImage } from "../../services/freeImageGen.ts";
 import { formatGeminiError, generateAiText } from "../../services/gemini.ts";
 import type { CommandContext, CommandResult } from "../types.ts";
 
-// Temporary Mail.tm session store per user phone
+// Temporary Mail session store per user phone (Mail.tm + GuerrillaMail)
 const tempMailSessions = new Map<
   string,
-  { address: string; password: string; token: string; createdAt: number }
+  {
+    provider: "mail.tm" | "guerrillamail";
+    address: string;
+    token: string;
+    createdAt: number;
+  }
 >();
 
 function escapeXml(input: string): string {
@@ -297,35 +302,72 @@ export async function handleMegaHeavy40Command(
   // 5. .tempemail
   if (command === "tempemail" || command === "tempmail") {
     try {
-      const domRes = await fetchWithTimeout("https://api.mail.tm/domains", { timeoutMs: 8000 });
-      const domJson = (await domRes.json()) as { "hydra:member"?: Array<{ domain: string }> };
-      const domain = domJson["hydra:member"]?.[0]?.domain;
-      if (!domain) throw new Error("No temp mail domain available");
-      const userSlug = `ald${crypto.randomBytes(4).toString("hex")}`;
-      const address = `${userSlug}@${domain}`;
-      const password = crypto.randomBytes(10).toString("hex");
+      // 1. Try Mail.tm first if active domains exist
+      try {
+        const domRes = await fetchWithTimeout("https://api.mail.tm/domains", { timeoutMs: 3200 });
+        if (domRes.ok) {
+          const domJson = (await domRes.json()) as { "hydra:member"?: Array<{ domain: string }> };
+          const domain = domJson["hydra:member"]?.[0]?.domain;
+          if (domain) {
+            const userSlug = `ald${crypto.randomBytes(4).toString("hex")}`;
+            const address = `${userSlug}@${domain}`;
+            const password = crypto.randomBytes(10).toString("hex");
+            const regRes = await fetchWithTimeout("https://api.mail.tm/accounts", {
+              method: "POST",
+              timeoutMs: 3500,
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ address, password }),
+            });
+            if (regRes.ok) {
+              const tokRes = await fetchWithTimeout("https://api.mail.tm/token", {
+                method: "POST",
+                timeoutMs: 3500,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ address, password }),
+              });
+              const tokJson = (await tokRes.json()) as { token?: string };
+              if (tokJson.token) {
+                tempMailSessions.set(user.phone, {
+                  provider: "mail.tm",
+                  address,
+                  token: tokJson.token,
+                  createdAt: Date.now(),
+                });
+                return {
+                  category: "Mega Pro",
+                  reply: [
+                    `📧 *Disposable Temp Email Active!*`,
+                    `• Email: \`${address}\``,
+                    `• Check Inbox anytime: \`${prefix}readmail\``,
+                    `• Tip: Use this email for quick signups or OTP checks without exposing your personal inbox.`,
+                  ].join("\n"),
+                };
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback to GuerrillaMail
+      }
 
-      const regRes = await fetchWithTimeout("https://api.mail.tm/accounts", {
-        method: "POST",
-        timeoutMs: 8000,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address, password }),
-      });
-      if (!regRes.ok) throw new Error(`Account creation HTTP ${regRes.status}`);
-
-      const tokRes = await fetchWithTimeout("https://api.mail.tm/token", {
-        method: "POST",
-        timeoutMs: 8000,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address, password }),
-      });
-      const tokJson = (await tokRes.json()) as { token?: string };
-      if (!tokJson.token) throw new Error("Token retrieval failed");
+      // 2. Reliable GuerrillaMail API
+      const gmRes = await fetchWithTimeout(
+        "https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en",
+        {
+          timeoutMs: 5500,
+          headers: { "User-Agent": "ALADDIN-MD79/2.3" },
+        }
+      );
+      if (!gmRes.ok) throw new Error(`Temp mail HTTP ${gmRes.status}`);
+      const gmJson = (await gmRes.json()) as { email_addr?: string; sid_token?: string };
+      if (!gmJson.email_addr || !gmJson.sid_token) {
+        throw new Error("No temp email address returned");
+      }
 
       tempMailSessions.set(user.phone, {
-        address,
-        password,
-        token: tokJson.token,
+        provider: "guerrillamail",
+        address: gmJson.email_addr,
+        token: gmJson.sid_token,
         createdAt: Date.now(),
       });
 
@@ -333,7 +375,7 @@ export async function handleMegaHeavy40Command(
         category: "Mega Pro",
         reply: [
           `📧 *Disposable Temp Email Active!*`,
-          `• Email: \`${address}\``,
+          `• Email: \`${gmJson.email_addr}\``,
           `• Check Inbox anytime: \`${prefix}readmail\``,
           `• Tip: Use this email for quick signups or OTP checks without exposing your personal inbox.`,
         ].join("\n"),
@@ -358,8 +400,48 @@ export async function handleMegaHeavy40Command(
       };
     }
     try {
+      if (sess.provider === "guerrillamail") {
+        const gmListRes = await fetchWithTimeout(
+          `https://api.guerrillamail.com/ajax.php?f=get_email_list&offset=0&sid_token=${encodeURIComponent(
+            sess.token
+          )}`,
+          {
+            timeoutMs: 6000,
+            headers: { "User-Agent": "ALADDIN-MD79/2.3" },
+          }
+        );
+        const gmList = (await gmListRes.json()) as {
+          list?: Array<{
+            mail_id?: string | number;
+            mail_from?: string;
+            mail_subject?: string;
+            mail_excerpt?: string;
+          }>;
+        };
+        const items = gmList.list || [];
+        if (items.length === 0) {
+          return {
+            category: "Mega Pro",
+            reply: `📭 Inbox \`${sess.address}\` is currently empty. Send a test email or OTP there and run \`${prefix}readmail\` again.`,
+          };
+        }
+        const list = items
+          .slice(0, 5)
+          .map(
+            (m, i) =>
+              `${i + 1}. *${m.mail_subject || "(No Subject)"}*\n   From: ${
+                m.mail_from || "Unknown"
+              }\n   Preview: ${(m.mail_excerpt || "").slice(0, 140)}`
+          )
+          .join("\n\n");
+        return {
+          category: "Mega Pro",
+          reply: `📬 *Inbox: ${sess.address}*\n\n${list}`,
+        };
+      }
+
       const msgRes = await fetchWithTimeout("https://api.mail.tm/messages", {
-        timeoutMs: 8000,
+        timeoutMs: 6000,
         headers: { Authorization: `Bearer ${sess.token}` },
       });
       const data = (await msgRes.json()) as {
@@ -1017,45 +1099,86 @@ export async function handleMegaHeavy40Command(
         reply: `🌐 *Deep RDAP WHOIS Inspector*\nUsage: \`${prefix}whois2 <domain.com>\``,
       };
     }
-    try {
-      const res = await fetchWithTimeout(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {
-        timeoutMs: 8500,
-      });
-      if (!res.ok) {
+    const tld = domain.split(".").pop() || "";
+    const rdapEndpoints: string[] = [];
+    if (tld === "com") rdapEndpoints.push(`https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "net") rdapEndpoints.push(`https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "org") rdapEndpoints.push(`https://rdap.publicinterestregistry.org/rdap/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "io") rdapEndpoints.push(`https://rdap.nic.io/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "ai") rdapEndpoints.push(`https://rdap.nic.ai/domain/${encodeURIComponent(domain)}`);
+    rdapEndpoints.push(`https://rdap.org/domain/${encodeURIComponent(domain)}`);
+
+    for (const endpoint of rdapEndpoints) {
+      try {
+        const res = await fetchWithTimeout(endpoint, {
+          timeoutMs: 4500,
+          headers: {
+            "User-Agent": "ALADDIN-MD79-RDAP/2.3",
+            Accept: "application/rdap+json, application/json",
+          },
+        });
+        if (!res.ok) continue;
+        const d = (await res.json()) as {
+          ldhName?: string;
+          status?: string[];
+          events?: Array<{ eventAction?: string; eventDate?: string }>;
+          nameservers?: Array<{ ldhName?: string }>;
+        };
+        const regEvent = d.events?.find((e) => e.eventAction === "registration")?.eventDate?.slice(0, 10);
+        const expEvent = d.events?.find((e) => e.eventAction === "expiration")?.eventDate?.slice(0, 10);
+        const ns = (d.nameservers || []).map((n) => n.ldhName).filter(Boolean).slice(0, 4);
         return {
           category: "Mega Pro",
-          status: "error",
-          reply: `🌐 RDAP lookup returned HTTP ${res.status} for \`${domain}\`.`,
+          reply: [
+            `🌐 *Deep WHOIS / RDAP: ${d.ldhName || domain}*`,
+            regEvent ? `• Registered: ${regEvent}` : "",
+            expEvent ? `• Expires: ${expEvent}` : "",
+            d.status?.length ? `• Status: ${d.status.slice(0, 3).join(", ")}` : "",
+            ns.length ? `• Nameservers: ${ns.join(", ")}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        };
+      } catch {
+        // Try next RDAP server
+      }
+    }
+
+    try {
+      const [aRes, nsRes, mxRes] = await Promise.all([
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=A`, { timeoutMs: 4000 }),
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=NS`, { timeoutMs: 4000 }),
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=MX`, { timeoutMs: 4000 }),
+      ]);
+      const aJson = aRes.ok ? ((await aRes.json()) as { Answer?: Array<{ data: string }> }) : {};
+      const nsJson = nsRes.ok ? ((await nsRes.json()) as { Answer?: Array<{ data: string }> }) : {};
+      const mxJson = mxRes.ok ? ((await mxRes.json()) as { Answer?: Array<{ data: string }> }) : {};
+      const ips = (aJson.Answer || []).map((x) => x.data).slice(0, 4).join(", ");
+      const nss = (nsJson.Answer || []).map((x) => x.data.replace(/\.$/, "")).slice(0, 4).join(", ");
+      const mxs = (mxJson.Answer || []).map((x) => x.data.replace(/\.$/, "")).slice(0, 3).join(", ");
+      if (ips || nss || mxs) {
+        return {
+          category: "Mega Pro",
+          reply: [
+            `🌐 *Deep Domain Intelligence: ${domain}*`,
+            `• DNS Status: Active ✅`,
+            ips ? `• IPv4: ${ips}` : "",
+            nss ? `• Nameservers: ${nss}` : "",
+            mxs ? `• Mail Servers: ${mxs}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
         };
       }
-      const d = (await res.json()) as {
-        ldhName?: string;
-        status?: string[];
-        events?: Array<{ eventAction?: string; eventDate?: string }>;
-        nameservers?: Array<{ ldhName?: string }>;
-      };
-      const regEvent = d.events?.find((e) => e.eventAction === "registration")?.eventDate?.slice(0, 10);
-      const expEvent = d.events?.find((e) => e.eventAction === "expiration")?.eventDate?.slice(0, 10);
-      const ns = (d.nameservers || []).map((n) => n.ldhName).filter(Boolean).slice(0, 4);
-      return {
-        category: "Mega Pro",
-        reply: [
-          `🌐 *Deep WHOIS / RDAP: ${d.ldhName || domain}*`,
-          regEvent ? `• Registered: ${regEvent}` : "",
-          expEvent ? `• Expires: ${expEvent}` : "",
-          d.status?.length ? `• Status: ${d.status.slice(0, 3).join(", ")}` : "",
-          ns.length ? `• Nameservers: ${ns.join(", ")}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      };
-    } catch (err) {
-      return {
-        category: "Mega Pro",
-        status: "error",
-        reply: `⚠️ RDAP error: ${err instanceof Error ? err.message : "Network error"}`,
-      };
+    } catch {
+      // Ignore
     }
+
+    return {
+      category: "Mega Pro",
+      status: "error",
+      reply: `🌐 Domain WHOIS lookup failed for \`${domain}\`.`,
+    };
   }
 
   // 32. .techstack <domain>
@@ -1250,7 +1373,7 @@ export async function handleMegaHeavy40Command(
     try {
       const res = await fetchWithTimeout(
         `https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY`,
-        { timeoutMs: 8500 }
+        { timeoutMs: 2800 }
       );
       if (res.ok) {
         const d = (await res.json()) as {

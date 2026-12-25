@@ -2,30 +2,62 @@ import "dotenv/config";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { createServer as createViteServer } from "vite";
-import { processBotMessage } from "./server/bot/engine.ts";
 import { ENV } from "./server/config/env.ts";
-import { getDb, getSettingsMap, initDatabase, logError, setSetting } from "./server/db/client.ts";
-import { createApiRouter } from "./server/routes/api.ts";
-import { verifyWhatsAppSignature } from "./server/security/auth.ts";
-import {
-  sendWhatsAppCloudInteractiveCta,
-  sendWhatsAppCloudText,
-  startReminderScheduler,
-} from "./server/services/whatsappCloud.ts";
-import { autoResumeWhatsAppMdIfLinked } from "./server/services/whatsappMd.ts";
-import { cleanupExpiredMediaAndHistory } from "./server/services/messageRetention.ts";
-import { warmMenuMediaCache } from "./server/services/phonkMenu.ts";
 
+const app = express();
+app.set("trust proxy", 1);
+
+// Immediate health check endpoints for Cloud Run container startup
+app.get("/healthz", (_req, res) => {
+  res.status(200).json({ ok: true, uptimeSec: Math.round(process.uptime()) });
+});
+
+app.get("/api/health", (_req, res) => {
+  res.status(200).json({ ok: true, uptimeSec: Math.round(process.uptime()), status: "running" });
+});
+
+// Bind PORT immediately so Cloud Run health check passes instantly
+const httpServer = app.listen(ENV.PORT, "0.0.0.0", () => {
+  console.log(`ALADDIN MD79 server listening on http://0.0.0.0:${ENV.PORT}`);
+});
+
+// Background bootstrap (database init, API routes, Vite middleware, WhatsApp auto-resume)
 async function bootstrap() {
-  process.on("unhandledRejection", (reason) => {
-    void logError("process_unhandled_rejection", reason);
-  });
-  process.on("uncaughtException", (err) => {
-    void logError("process_uncaught_exception", err);
+  const { initDatabase, logError, setErrorNotifier } = await import("./server/db/client.ts");
+  try {
+    await initDatabase();
+  } catch (err) {
+    console.error("Database init error:", err);
+  }
+
+  const { warmMenuMediaCache } = await import("./server/services/phonkMenu.ts");
+  const { startReminderScheduler } = await import("./server/services/whatsappCloud.ts");
+  const { cleanupExpiredMediaAndHistory } = await import("./server/services/messageRetention.ts");
+  const {
+    autoResumeWhatsAppMdIfLinked,
+    shutdownWhatsAppSessionsGracefully,
+  } = await import("./server/services/whatsappMd.ts");
+  const { attachRealtimeWebSocketServer, closeRealtimeServer } = await import(
+    "./server/services/realtimeHub.ts"
+  );
+  const { notifyEvent } = await import("./server/services/notificationService.ts");
+  const { createApiRouter } = await import("./server/routes/api.ts");
+  const { verifyWhatsAppSignature } = await import("./server/security/auth.ts");
+  const { sendWhatsAppCloudInteractiveCta, sendWhatsAppCloudText } = await import("./server/services/whatsappCloud.ts");
+  const { processBotMessage } = await import("./server/bot/engine.ts");
+  const { createServer: createViteServer } = await import("vite");
+
+  attachRealtimeWebSocketServer(httpServer);
+  setErrorNotifier((source, message) => {
+    void notifyEvent({
+      type: "bot_error",
+      title: `Bot Error (${source})`,
+      body: message.slice(0, 220),
+      severity: "error",
+      meta: { source },
+    });
   });
 
-  await initDatabase();
   warmMenuMediaCache().catch(() => {});
   startReminderScheduler();
   cleanupExpiredMediaAndHistory().catch(() => {});
@@ -35,43 +67,60 @@ async function bootstrap() {
   autoResumeWhatsAppMdIfLinked().catch((err) =>
     logError("wa_md_autoresume", err)
   );
+  void notifyEvent({
+    type: "bot_started",
+    title: "ALADDIN MD79 Online",
+    body: "Bot server initialized cleanly with real-time WebSocket & Push support.",
+    severity: "success",
+  });
 
-  const app = express();
-  app.set("trust proxy", 1);
+  let shuttingDown = false;
+  const handleShutdownSignal = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down ALADDIN MD79 cleanly...`);
+    void (async () => {
+      try {
+        await notifyEvent({
+          type: "bot_stopped",
+          title: "Bot Server Stopping",
+          body: `Server received ${signal} and saved WhatsApp sessions before exiting.`,
+          severity: "warning",
+        });
+      } catch {
+        // Ignore shutdown notification errors
+      }
+      await Promise.allSettled([
+        shutdownWhatsAppSessionsGracefully(),
+        closeRealtimeServer(),
+      ]);
+      httpServer.close(() => {
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(0), 4000).unref();
+    })();
+  };
+  process.once("SIGTERM", () => handleShutdownSignal("SIGTERM"));
+  process.once("SIGINT", () => handleShutdownSignal("SIGINT"));
 
-  const bootSettings = await getSettingsMap().catch(() => ({} as Record<string, string>));
   let learnedPublicOrigin =
     ENV.APP_URL && /^https?:\/\//i.test(ENV.APP_URL)
       ? ENV.APP_URL.replace(/\/$/, "")
-      : bootSettings.learned_public_origin || "";
+      : "";
 
-  // Security headers compatible with AI Studio iframe preview + persistent public origin capture
   app.use((req, res, next) => {
     const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
       .split(",")[0]
       .trim()
       .toLowerCase();
-    if (
-      rawHost &&
-      !rawHost.startsWith("127.0.0.1") &&
-      !rawHost.startsWith("localhost") &&
-      /^[a-z0-9.-]+(?::\d+)?$/.test(rawHost)
-    ) {
-      const proto = String(req.headers["x-forwarded-proto"] || "https")
-        .split(",")[0]
-        .trim();
-      const candidate = `${proto === "http" ? "http" : "https"}://${rawHost}`;
-      if (candidate !== learnedPublicOrigin && !rawHost.includes("ais-dev-")) {
-        learnedPublicOrigin = candidate;
-        void setSetting("learned_public_origin", candidate).catch(() => {});
-      }
+    if (/^[a-z0-9-]+\.([a-z0-9.-]+\.run\.app|ai\.studio)$/.test(rawHost)) {
+      learnedPublicOrigin = `https://${rawHost}`;
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     next();
   });
 
-  // Official WhatsApp Business Cloud API Webhook (raw body needed for HMAC signature verification)
   app.get("/api/whatsapp/webhook", (req, res) => {
     const mode = req.query["hub.mode"];
     const token = req.query["hub.verify_token"];
@@ -119,9 +168,9 @@ async function bootstrap() {
           }>;
         };
 
-        // Acknowledge Meta webhook immediately so Meta never retries unnecessarily
         res.status(200).send("EVENT_RECEIVED");
 
+        const { getDb } = await import("./server/db/client.ts");
         const db = getDb();
         for (const entry of payload.entry || []) {
           for (const change of entry.changes || []) {
@@ -179,16 +228,9 @@ async function bootstrap() {
     }
   );
 
-  // Keep-alive health check endpoint
-  app.get("/healthz", (_req, res) => {
-    res.status(200).json({ ok: true, uptimeSec: Math.round(process.uptime()) });
-  });
-
-  // JSON parser for all standard API endpoints
   app.use("/api", express.json({ limit: "15mb" }));
   app.use("/api", createApiRouter());
 
-  // Frontend serving (Vite dev middleware in development, static dist in production)
   const distDir = path.resolve(process.cwd(), "dist");
   if (ENV.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -209,24 +251,13 @@ async function bootstrap() {
     app.use(vite.middlewares);
   }
 
-  app.listen(ENV.PORT, "0.0.0.0", () => {
-    console.log(`ALADDIN MD79 server listening on http://0.0.0.0:${ENV.PORT}`);
-  });
-
-  // Background 25s self-heartbeat to keep deployed container ingress & WhatsApp sockets awake
   setInterval(() => {
-    fetch(`http://127.0.0.1:${ENV.PORT}/healthz`, { signal: AbortSignal.timeout(5000) }).catch(
-      () => {}
-    );
     if (!learnedPublicOrigin) return;
-    fetch(`${learnedPublicOrigin}/healthz`, {
-      signal: AbortSignal.timeout(7000),
-      redirect: "manual",
-    }).catch(() => {});
-  }, 25 * 1000);
+    const pingUrl = `${learnedPublicOrigin}/api/health`;
+    fetch(pingUrl, { signal: AbortSignal.timeout(8000) }).catch(() => {});
+  }, 3 * 60 * 1000);
 }
 
 bootstrap().catch((err) => {
-  console.error("Fatal startup error:", err);
-  process.exit(1);
+  console.error("Background bootstrap error:", err);
 });

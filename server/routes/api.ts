@@ -9,12 +9,6 @@ import path from "node:path";
 import { processBotMessage, invalidateBotEngineCaches } from "../bot/engine.ts";
 import { getOrCreateUser, invalidateUserCache, normalizePhone } from "../bot/users.ts";
 import { ENV, fetchWithTimeout, getPublicIntegrationStatus } from "../config/env.ts";
-import {
-  BOT_SERVER_PROFILES,
-  benchmarkAllServerProfiles,
-  getActiveServerProfile,
-  setCachedServerProfileId,
-} from "../config/serverProfiles.ts";
 import { getDb, getSettingsMap, invalidateSettingsCache, logError, setSetting } from "../db/client.ts";
 import {
   claimInitialAdminPassword,
@@ -58,7 +52,6 @@ import {
 } from "../services/mediaProcessor.ts";
 import { sendWhatsAppCloudText } from "../services/whatsappCloud.ts";
 import { buildAladdinBotZipBuffer } from "../services/botZipExport.ts";
-import { importAndRunBotZipBuffer } from "../services/botZipManager.ts";
 import {
   applyAlwaysOnPresenceToActiveSessions,
   getAllWhatsAppSessions,
@@ -75,15 +68,33 @@ import {
   stopWhatsAppSession,
   verifySessionAccess,
 } from "../services/whatsappMd.ts";
+import {
+  clearNotifications,
+  getPushSubscriptionCount,
+  getVapidPublicKey,
+  isValidPushEndpoint,
+  listNotifications,
+  markNotificationsRead,
+  removePushSubscription,
+  savePushSubscription,
+  sendTestPushNotification,
+} from "../services/notificationService.ts";
+import {
+  broadcastRealtimeEvent,
+  getRealtimeClientCount,
+} from "../services/realtimeHub.ts";
+
+function sanitizeSettingsForClient(raw: Record<string, string>): Record<string, string> {
+  const copy = { ...raw };
+  delete copy.vapid_private_key;
+  delete copy.admin_passcode_hash;
+  delete copy.wa_connect_passcode_hash;
+  return copy;
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024, files: 10 },
-});
-
-const zipUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 45 * 1024 * 1024, files: 1 },
 });
 
 const simulatorLimiter = rateLimit({
@@ -618,7 +629,7 @@ export function createApiRouter() {
       const freeMem = os.freemem();
 
       res.json({
-        settings,
+        settings: sanitizeSettingsForClient(settings),
         metrics: {
           totalUsers: Number(userCount.rows[0].c),
           vipUsers: Number(vipCount.rows[0].c),
@@ -1041,7 +1052,37 @@ export function createApiRouter() {
       "alwayson_enabled",
       "message_retention_hours",
       "hosted_media_ttl_hours",
-      "active_server_profile",
+      "mode",
+      "description",
+      "stickername",
+      "delpath",
+      "autoread",
+      "autotyping",
+      "recording",
+      "online",
+      "statusview",
+      "statuslike",
+      "statusemoji",
+      "autoreact_mode",
+      "reactemojis",
+      "owneremojis",
+      "mentionreply",
+      "setmentionreply",
+      "mentionreply_ai",
+      "welcome_enabled",
+      "goodbye_enabled",
+      "antistatus",
+      "antilink_mode",
+      "anticall",
+      "anticallmsg",
+      "anticallmsg_text",
+      "adminaction",
+      "antivv",
+      "autovv",
+      "push_notify_connection",
+      "push_notify_errors",
+      "push_notify_commands",
+      "push_notify_messages",
     ]);
     const body = req.body as Record<string, unknown>;
     for (const [k, v] of Object.entries(body)) {
@@ -1053,13 +1094,16 @@ export function createApiRouter() {
         await setSetting(k, String(v));
       }
     }
-    if (typeof body.active_server_profile === "string") {
-      setCachedServerProfileId(body.active_server_profile);
-    }
     if (typeof body.antionce_enabled !== "undefined") {
       await setSetting("viewonce_notice_enabled", String(body.antionce_enabled));
     } else if (typeof body.viewonce_notice_enabled !== "undefined") {
       await setSetting("antionce_enabled", String(body.viewonce_notice_enabled));
+    }
+    if (typeof body.online !== "undefined") {
+      await setSetting("alwayson_enabled", String(body.online));
+      await setSetting("online_status", String(body.online) === "true" ? "online" : "offline");
+    } else if (typeof body.alwayson_enabled !== "undefined") {
+      await setSetting("online", String(body.alwayson_enabled));
     }
     if (body.menu_image_mode || body.menu_image_url) {
       await setSetting("bot_image_version", String(Date.now()));
@@ -1067,40 +1111,20 @@ export function createApiRouter() {
     invalidateSettingsCache();
     invalidateBotEngineCaches();
     invalidateMenuMediaCache();
-    const updated = await getSettingsMap();
+    const updated = sanitizeSettingsForClient(await getSettingsMap());
     void warmMenuMediaCache(updated).catch(() => {});
-    if (typeof body.alwayson_enabled !== "undefined" || typeof body.online_status !== "undefined") {
+    if (
+      typeof body.alwayson_enabled !== "undefined" ||
+      typeof body.online_status !== "undefined" ||
+      typeof body.online !== "undefined"
+    ) {
       const shouldBeOnline =
-        updated.alwayson_enabled === "true" && updated.online_status !== "offline";
+        (updated.alwayson_enabled === "true" || updated.online === "true") &&
+        updated.online_status !== "offline";
       void applyAlwaysOnPresenceToActiveSessions(shouldBeOnline).catch(() => {});
     }
+    broadcastRealtimeEvent("settings:updated", { keys: Object.keys(body) });
     res.json({ ok: true, settings: updated });
-  });
-
-  // Owner Server Speed Switcher (5 Core Full-Speed + 2 Extra High-Speed Turbo Servers)
-  router.get("/admin/servers", requireAdmin, async (_req, res) => {
-    const settings = await getSettingsMap();
-    const active = getActiveServerProfile(settings);
-    res.json({
-      activeProfileId: active.id,
-      profiles: BOT_SERVER_PROFILES.map((p) => ({
-        id: p.id,
-        name: p.name,
-        shortLabel: p.shortLabel,
-        tier: p.tier,
-        region: p.region,
-        speedRating: p.speedRating,
-        description: p.description,
-        keepAliveIntervalMs: p.keepAliveIntervalMs,
-        raceMirrors: p.raceMirrors,
-        composingDelayMs: p.composingDelayMs,
-      })),
-    });
-  });
-
-  router.post("/admin/servers/benchmark", requireAdmin, async (_req, res) => {
-    const results = await benchmarkAllServerProfiles();
-    res.json({ ok: true, benchmarks: results });
   });
 
   // Owner Toggle & Set Connect WhatsApp Access Password (open by default)
@@ -1252,10 +1276,18 @@ export function createApiRouter() {
       db.execute(`SELECT * FROM custom_commands`),
       db.execute(`SELECT * FROM auto_replies`),
     ]);
+    const safeSettings = settings.rows.filter((r) => {
+      const k = String(r.key || "");
+      return (
+        k !== "vapid_private_key" &&
+        k !== "admin_passcode_hash" &&
+        k !== "wa_connect_passcode_hash"
+      );
+    });
     res.json({
       exportedAt: new Date().toISOString(),
       bot: "ALADDIN MD𝟽𝟿",
-      settings: settings.rows,
+      settings: safeSettings,
       users: users.rows,
       customCommands: customCommands.rows,
       autoReplies: autoReplies.rows,
@@ -1447,8 +1479,7 @@ export function createApiRouter() {
     }
     const isAdmin = access.isAdmin;
     const clientToken = String(req.headers["x-session-token"] || req.body?.clientToken || "");
-    const existing = getAllWhatsAppSessions().find((s) => s.sessionId === req.params.id);
-    if (existing && !verifySessionAccess(req.params.id, clientToken, isAdmin)) {
+    if (!verifySessionAccess(req.params.id, clientToken, isAdmin)) {
       res.status(403).json({ error: "Session authorization required to unlink this device." });
       return;
     }
@@ -1856,6 +1887,7 @@ export function createApiRouter() {
   router.post("/admin/jarvis/chat", requireAdmin, async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       message: z.string().max(100000).default(""),
+      modelId: z.string().max(64).optional(),
       history: z
         .array(
           z.object({
@@ -1872,7 +1904,6 @@ export function createApiRouter() {
           fileName: z.string().max(150).optional(),
         })
         .optional(),
-      model: z.string().max(100).optional(),
     });
     const parsed = schema.safeParse(req.body || {});
     if (!parsed.success) {
@@ -1886,10 +1917,10 @@ export function createApiRouter() {
     try {
       const result = await runJarvisAiChat({
         message: parsed.data.message,
+        modelId: parsed.data.modelId,
         history: parsed.data.history,
         imageAttachment: parsed.data.imageAttachment,
         adminLabel: req.adminSession?.label || "MUSTAFA KING",
-        model: parsed.data.model,
       });
       res.json(result);
     } catch (err) {
@@ -1953,46 +1984,123 @@ export function createApiRouter() {
     }
   });
 
-  // Upload & Deploy Bot Archive (.ZIP) cleanly with Zip-Slip & secret protection
-  router.post(
-    "/admin/import-bot-zip",
-    requireAdmin,
-    (req, res, next) => {
-      zipUpload.single("file")(req, res, (err) => {
-        if (err) {
-          res.status(400).json({
-            error: err instanceof Error ? err.message : "Failed to upload ZIP archive (max 45 MB).",
-          });
-          return;
-        }
-        next();
+  // Real-Time Notifications, Web Push (VAPID), & Reconnection Telemetry
+  router.get("/admin/push/vapid-public-key", requireAdmin, async (_req, res) => {
+    try {
+      const [publicKey, subscriptionCount] = await Promise.all([
+        getVapidPublicKey(),
+        getPushSubscriptionCount(),
+      ]);
+      res.json({
+        publicKey,
+        subscriptionCount,
+        realtimeClients: getRealtimeClientCount(),
       });
-    },
-    async (req, res) => {
-      if (!req.file?.buffer) {
-        res.status(400).json({ error: "Select a .zip bot archive file first." });
-        return;
-      }
-      const origName = (req.file.originalname || "").toLowerCase();
-      if (origName && !origName.endsWith(".zip")) {
-        res.status(400).json({ error: "Only .zip bot archives are accepted here." });
-        return;
-      }
-      try {
-        const result = await importAndRunBotZipBuffer(req.file.buffer);
-        res.json(result);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to deploy bot ZIP.";
-        const statusCode = /security block|invalid|corrupted|too many|exceeds|no valid/i.test(msg)
-          ? 400
-          : 500;
-        if (statusCode === 500) {
-          await logError("admin_import_bot_zip", err);
-        }
-        res.status(statusCode).json({ error: msg });
-      }
+    } catch (err) {
+      await logError("admin_vapid_key", err);
+      res.status(500).json({ error: "Failed to initialize Web Push keys." });
     }
-  );
+  });
+
+  router.post("/admin/push/subscribe", requireAdmin, async (req, res) => {
+    const schema = z.object({
+      endpoint: z.string().url().max(2000),
+      keys: z.object({
+        p256dh: z.string().min(10).max(500),
+        auth: z.string().min(6).max(300),
+      }),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid push subscription payload." });
+      return;
+    }
+    try {
+      if (!isValidPushEndpoint(parsed.data.endpoint)) {
+        res.status(400).json({ error: "Push endpoint must be a valid HTTPS URL." });
+        return;
+      }
+      await savePushSubscription({
+        endpoint: parsed.data.endpoint,
+        p256dh: parsed.data.keys.p256dh,
+        auth: parsed.data.keys.auth,
+        userAgent: String(req.headers["user-agent"] || ""),
+      });
+      const subscriptionCount = await getPushSubscriptionCount();
+      res.json({ ok: true, subscriptionCount });
+    } catch (err) {
+      await logError("admin_push_subscribe", err);
+      res.status(500).json({ error: "Failed to save push subscription." });
+    }
+  });
+
+  router.post("/admin/push/unsubscribe", requireAdmin, async (req, res) => {
+    const schema = z.object({ endpoint: z.string().min(5).max(2000) });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({ error: "Subscription endpoint is required." });
+      return;
+    }
+    await removePushSubscription(parsed.data.endpoint);
+    const subscriptionCount = await getPushSubscriptionCount();
+    res.json({ ok: true, subscriptionCount });
+  });
+
+  router.get("/admin/notifications", requireAdmin, async (req, res) => {
+    const limit = Math.min(Math.max(Number(req.query.limit || 40), 5), 100);
+    const result = await listNotifications(limit);
+    res.json({
+      notifications: result.items,
+      unreadCount: result.unreadCount,
+      realtimeClients: getRealtimeClientCount(),
+    });
+  });
+
+  router.post("/admin/notifications/read", requireAdmin, async (req, res) => {
+    const id = typeof req.body?.id === "number" ? req.body.id : undefined;
+    await markNotificationsRead(id);
+    const result = await listNotifications(40);
+    res.json({ ok: true, unreadCount: result.unreadCount });
+  });
+
+  router.delete("/admin/notifications", requireAdmin, async (_req, res) => {
+    await clearNotifications();
+    res.json({ ok: true });
+  });
+
+  router.post("/admin/notifications/test", requireAdmin, async (_req, res) => {
+    try {
+      const [result, totalSubscriptions] = await Promise.all([
+        sendTestPushNotification(),
+        getPushSubscriptionCount(),
+      ]);
+      res.json({
+        ok: true,
+        pushSent: result.sent,
+        pushFailed: result.failed,
+        totalSubscriptions,
+      });
+    } catch (err) {
+      await logError("admin_push_test", err);
+      res.status(500).json({ error: "Failed to send test notification." });
+    }
+  });
+
+  router.get("/admin/reconnections", requireAdmin, async (_req, res) => {
+    try {
+      const rows = await getDb().execute(
+        `SELECT id, session_id, event_type, status_code, reason, attempt, duration_ms, created_at
+         FROM reconnection_events ORDER BY id DESC LIMIT 25`
+      );
+      res.json({
+        events: rows.rows,
+        sessions: getAllWhatsAppSessions(),
+      });
+    } catch (err) {
+      await logError("admin_reconnections", err);
+      res.status(500).json({ error: "Failed to load reconnection events." });
+    }
+  });
 
   return router;
 }

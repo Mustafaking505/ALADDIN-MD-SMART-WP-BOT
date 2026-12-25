@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Bell,
   BookOpen,
   Command,
   Cpu,
@@ -9,6 +10,7 @@ import {
   LogOut,
   Menu,
   Megaphone,
+  Radio,
   Settings,
   Shield,
   ShieldAlert,
@@ -19,14 +21,19 @@ import {
   X,
 } from "lucide-react";
 import { AdminDashboardView, type AdminSubTab } from "./components/AdminDashboardView";
-import { AmbientMotionBg } from "./components/AmbientMotionBg";
 import { AuthGate } from "./components/AuthGate";
 import { BotConsoleView } from "./components/BotConsoleView";
 import { CommandCatalogView } from "./components/CommandCatalogView";
 import { JarvisAiView } from "./components/JarvisAiView";
 import { MediaStudioView } from "./components/MediaStudioView";
+import {
+  MobileAlertButton,
+  OfflineIndicator,
+  PWAInstallButton,
+} from "./components/PWAControls";
 import { SetupDeployView } from "./components/SetupDeployView";
 import { WhatsAppLinkView } from "./components/WhatsAppLinkView";
+import { showSystemBarNotification, usePWA } from "./hooks/usePWA";
 import { useGlobalScroll3D } from "./utils/scroll3d";
 import type { AuthState, PublicOverview } from "./types/bot";
 
@@ -55,6 +62,12 @@ export default function App() {
     role: null,
     label: null,
   });
+  const [liveToast, setLiveToast] = useState<{
+    title: string;
+    body: string;
+    severity: string;
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshOverview = () => {
     fetch("/api/public/overview")
@@ -64,6 +77,7 @@ export default function App() {
   };
 
   useGlobalScroll3D(view);
+  const pwa = usePWA(auth.token);
 
   useEffect(() => {
     refreshOverview();
@@ -75,6 +89,67 @@ export default function App() {
       window.removeEventListener("focus", onFocus);
     };
   }, [view]);
+
+  useEffect(() => {
+    if (!auth.token) return;
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (closed) return;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(auth.token || "")}`;
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.data || "{}")) as {
+            type?: string;
+            data?: { id?: number; type?: string; title?: string; body?: string; severity?: string };
+          };
+          window.dispatchEvent(new CustomEvent("aladdin:realtime", { detail: parsed }));
+          if (parsed.type === "settings:updated") {
+            refreshOverview();
+          }
+          if (parsed.type === "notification:created" && parsed.data?.title) {
+            refreshOverview();
+            setLiveToast({
+              title: parsed.data.title,
+              body: parsed.data.body || "",
+              severity: parsed.data.severity || "info",
+            });
+            void showSystemBarNotification({
+              title: parsed.data.title,
+              body: parsed.data.body || "Live ALADDIN MD 7T9 update",
+              tag: `aladdin-${parsed.data.id || parsed.data.type || "event"}`,
+              type: parsed.data.type || "info",
+            });
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = setTimeout(() => setLiveToast(null), 5000);
+          }
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+      ws.onclose = () => {
+        if (!closed) {
+          reconnectTimer = setTimeout(connect, 4000);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      try {
+        ws?.close();
+      } catch {
+        // Ignore WS close error
+      }
+    };
+  }, [auth.token]);
 
   async function handleLogout() {
     if (auth.token) {
@@ -211,7 +286,6 @@ export default function App() {
       data-theme={overview?.themePreset || "sea_green_shadow"}
       className="sea-ambient-stage min-h-screen text-[#ecfdf5] flex relative"
     >
-      <AmbientMotionBg />
       <div className="scroll-depth-bar" aria-hidden="true" />
       <div className="sea-ambient-aura" aria-hidden="true" />
       {/* Desktop Sidebar */}
@@ -228,9 +302,7 @@ export default function App() {
               {overview?.botName || "ALADDIN MD 7T9"}
             </div>
             <div className="text-[11px] text-slate-400 truncate">
-              {overview?.ownerName && overview.ownerName.toUpperCase() !== "MUSTAFA KING"
-                ? overview.ownerName
-                : "LAIBA QUEEN · MUSTAFA KING"}
+              {overview?.ownerName || "MUSTAFA KING"}
             </div>
           </div>
         </div>
@@ -350,8 +422,9 @@ export default function App() {
 
       {/* Main Content Shell */}
       <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        <OfflineIndicator isOffline={pwa.isOffline} />
         {/* Heavy-Duty 3D Sea-Green & Black Shadow Header (3-Zone Layout) */}
-        <header className="min-h-[4.5rem] py-2 px-4 sm:px-6 glass-topbar-3d flex items-center justify-between gap-4 sm:gap-6 shrink-0 z-20">
+        <header className="min-h-[4.5rem] py-2 px-4 sm:px-6 glass-topbar-3d flex items-center justify-between gap-3 sm:gap-5 shrink-0 z-20">
           {/* Zone 1: Mobile Menu + 3D Floating Crest + Dynamic Bot Name & View Title */}
           <div className="relative z-10 flex items-center gap-3 min-w-0">
             <button
@@ -399,11 +472,11 @@ export default function App() {
               </span>
             </div>
             <div className="header-telemetry-pod px-3 py-1.5 rounded-xl flex items-center gap-2">
-              <span
-                className={`w-2 h-2 rounded-full ${
+              <Radio
+                className={`w-3.5 h-3.5 ${
                   overview?.maintenanceMode || overview?.onlineStatus === "offline"
-                    ? "bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.9)]"
-                    : "bg-emerald-400 animate-pulse shadow-[0_0_10px_rgba(52,211,153,0.95)]"
+                    ? "text-red-400"
+                    : "text-emerald-400"
                 }`}
               />
               <span className="font-semibold text-emerald-200 capitalize">
@@ -414,16 +487,27 @@ export default function App() {
             </div>
           </div>
 
-          {/* Zone 3: 3D Owner Auth Action */}
-          <div className="relative z-10 shrink-0">
+          {/* Zone 3: Mobile Bar Alerts + PWA Install + Owner Auth Action */}
+          <div className="relative z-10 flex items-center gap-2 shrink-0">
+            <MobileAlertButton
+              notifPerm={pwa.notifPerm}
+              alertsBusy={pwa.alertsBusy}
+              onEnable={pwa.enableMobileAlerts}
+              compact
+            />
+            <PWAInstallButton
+              canInstall={pwa.canInstall}
+              showIosHint={pwa.showIosHint}
+              onInstall={pwa.promptInstall}
+            />
             {auth.token ? (
               <button
                 type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl btn-3d-obsidian text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5 text-emerald-300" />
-                Sign Out
+                <span className="hidden sm:inline">Sign Out</span>
               </button>
             ) : (
               <button
@@ -449,6 +533,11 @@ export default function App() {
               onAuthExpired={() =>
                 setAuth({ token: null, role: null, label: null })
               }
+              mobileAlerts={{
+                notifPerm: pwa.notifPerm,
+                alertsBusy: pwa.alertsBusy,
+                onEnable: pwa.enableMobileAlerts,
+              }}
             />
           ) : isLockedView ? (
             <AuthGate onAuthenticated={(nextAuth) => setAuth(nextAuth)} />
@@ -491,6 +580,34 @@ export default function App() {
           )}
           </div>
         </main>
+        {/* Live Notification Toast (when Admin is signed in) */}
+        {liveToast && (
+          <div className="fixed bottom-4 right-4 z-50 max-w-sm p-3.5 rounded-2xl glass-panel border border-emerald-400/35 shadow-2xl flex items-start gap-3">
+            <Bell
+              className={`w-4 h-4 mt-0.5 shrink-0 ${
+                liveToast.severity === "error"
+                  ? "text-red-400"
+                  : liveToast.severity === "warning"
+                  ? "text-amber-300"
+                  : "text-emerald-300"
+              }`}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white truncate">{liveToast.title}</div>
+              {liveToast.body && (
+                <div className="text-[11px] text-slate-300 line-clamp-2 mt-0.5">{liveToast.body}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setLiveToast(null)}
+              className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

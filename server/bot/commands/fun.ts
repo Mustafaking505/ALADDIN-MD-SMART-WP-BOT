@@ -110,58 +110,118 @@ export async function handleFunCommand(
       };
     }
 
+    const BUILTIN_TRIVIA: Array<{
+      category: string;
+      question: string;
+      correct: string;
+      incorrect: string[];
+    }> = [
+      { category: "Science", question: "What planet in our solar system has the most moons?", correct: "Saturn", incorrect: ["Jupiter", "Uranus", "Neptune"] },
+      { category: "Technology", question: "What does HTTP stand for?", correct: "HyperText Transfer Protocol", incorrect: ["High Transmission Text Path", "Host Terminal Transport Protocol", "Hyperlink Text Tracking Program"] },
+      { category: "Geography", question: "Which is the largest desert in the world by area?", correct: "Antarctica", incorrect: ["Sahara", "Gobi", "Arabian"] },
+      { category: "History", question: "In what year was Pakistan founded?", correct: "1947", incorrect: ["1945", "1950", "1948"] },
+      { category: "Computing", question: "Who created the Linux kernel in 1991?", correct: "Linus Torvalds", incorrect: ["Dennis Ritchie", "Ken Thompson", "Tim Berners-Lee"] },
+      { category: "Space", question: "What is the closest star to Earth after the Sun?", correct: "Proxima Centauri", incorrect: ["Sirius", "Betelgeuse", "Vega"] },
+      { category: "Chemistry", question: "What is the chemical symbol for Gold?", correct: "Au", incorrect: ["Ag", "Gd", "Go"] },
+      { category: "World", question: "Which country has the city of Istanbul?", correct: "Turkey", incorrect: ["Greece", "Egypt", "Jordan"] },
+      { category: "Physics", question: "What is the approximate speed of light in vacuum?", correct: "300,000 km/s", incorrect: ["150,000 km/s", "1,000,000 km/s", "30,000 km/s"] },
+      { category: "Computing", question: "Which data structure operates on FIFO (First In, First Out)?", correct: "Queue", incorrect: ["Stack", "Binary Tree", "Heap"] },
+      { category: "Science", question: "How many bones are in an adult human body?", correct: "206", incorrect: ["212", "196", "224"] },
+      { category: "Islamic History", question: "Which city is home to Masjid al-Nabawi?", correct: "Madinah", incorrect: ["Makkah", "Jerusalem", "Damascus"] },
+      { category: "Geography", question: "Which river is the longest in Pakistan?", correct: "Indus River", incorrect: ["Jhelum River", "Chenab River", "Ravi River"] },
+      { category: "Tech", question: "What company originally developed TypeScript?", correct: "Microsoft", incorrect: ["Google", "Meta", "Apple"] },
+      { category: "General", question: "Which ocean is the deepest on Earth?", correct: "Pacific Ocean", incorrect: ["Atlantic Ocean", "Indian Ocean", "Southern Ocean"] },
+    ];
+
+    let category = "General";
+    let questionText = "";
+    let correct = "";
+    let incorrect: string[] = [];
+
     try {
       const res = await fetchWithTimeout(
         "https://opentdb.com/api.php?amount=1&type=multiple&encode=url3986",
-        { timeoutMs: 7000 }
+        { timeoutMs: 3200 }
       );
-      const data = (await res.json()) as {
-        results?: Array<{
-          category: string;
-          question: string;
-          correct_answer: string;
-          incorrect_answers: string[];
-        }>;
-      };
-      const q = data.results?.[0];
-      if (!q) throw new Error("No quiz returned");
-      const decode = (s: string) => decodeURIComponent(s);
-      const correct = decode(q.correct_answer);
-      const all = [correct, ...q.incorrect_answers.map(decode)].sort(
-        () => Math.random() - 0.5
-      );
-      const letters = ["A", "B", "C", "D"];
-      const correctLetter = letters[all.indexOf(correct)];
-      const questionText = decode(q.question);
-
-      await db.execute({
-        sql: `INSERT INTO games (phone, game_type, state_json, updated_at) VALUES (?, 'quiz', ?, ?)
-              ON CONFLICT(phone) DO UPDATE SET game_type = 'quiz', state_json = excluded.state_json, updated_at = excluded.updated_at`,
-        args: [
-          user.phone,
-          JSON.stringify({
-            question: questionText,
-            options: all,
-            correctLetter,
-            correctAnswer: correct,
-          }),
-          new Date().toISOString(),
-        ],
-      });
-
-      const optsText = all.map((o, idx) => `${letters[idx]}) ${o}`).join("\n");
-      return {
-        category: "Fun",
-        reply: `🧠 *Trivia Quiz (${decode(q.category)})*\n\n${questionText}\n\n${optsText}\n\n_Reply with \`${prefix}quiz A\` (or B/C/D) to answer!_`,
-      };
-    } catch (err) {
-      return {
-        category: "Fun",
-        reply: `⚠️ Trivia service unavailable: ${
-          err instanceof Error ? err.message : "Network error"
-        }`,
-      };
+      if (res.ok) {
+        const data = (await res.json()) as {
+          results?: Array<{
+            category: string;
+            question: string;
+            correct_answer: string;
+            incorrect_answers: string[];
+          }>;
+        };
+        const q = data.results?.[0];
+        if (q?.question && q?.correct_answer) {
+          category = decodeURIComponent(q.category);
+          questionText = decodeURIComponent(q.question);
+          correct = decodeURIComponent(q.correct_answer);
+          incorrect = q.incorrect_answers.map((x) => decodeURIComponent(x));
+        }
+      }
+    } catch {
+      // Fall through to second trivia API
     }
+
+    if (!questionText) {
+      try {
+        const res2 = await fetchWithTimeout(
+          "https://the-trivia-api.com/v2/questions?limit=1",
+          { timeoutMs: 3200 }
+        );
+        if (res2.ok) {
+          const items = (await res2.json()) as Array<{
+            category?: string;
+            question?: { text?: string };
+            correctAnswer?: string;
+            incorrectAnswers?: string[];
+          }>;
+          const q2 = items?.[0];
+          if (q2?.question?.text && q2?.correctAnswer && Array.isArray(q2.incorrectAnswers)) {
+            category = (q2.category || "General").replace(/_/g, " ");
+            questionText = q2.question.text;
+            correct = q2.correctAnswer;
+            incorrect = q2.incorrectAnswers.slice(0, 3);
+          }
+        }
+      } catch {
+        // Fall through to curated built-in bank
+      }
+    }
+
+    if (!questionText) {
+      const fallback = BUILTIN_TRIVIA[Math.floor(Math.random() * BUILTIN_TRIVIA.length)];
+      category = fallback.category;
+      questionText = fallback.question;
+      correct = fallback.correct;
+      incorrect = fallback.incorrect;
+    }
+
+    const all = [correct, ...incorrect].sort(() => Math.random() - 0.5);
+    const letters = ["A", "B", "C", "D"];
+    const correctLetter = letters[all.indexOf(correct)];
+
+    await db.execute({
+      sql: `INSERT INTO games (phone, game_type, state_json, updated_at) VALUES (?, 'quiz', ?, ?)
+            ON CONFLICT(phone) DO UPDATE SET game_type = 'quiz', state_json = excluded.state_json, updated_at = excluded.updated_at`,
+      args: [
+        user.phone,
+        JSON.stringify({
+          question: questionText,
+          options: all,
+          correctLetter,
+          correctAnswer: correct,
+        }),
+        new Date().toISOString(),
+      ],
+    });
+
+    const optsText = all.map((o, idx) => `${letters[idx]}) ${o}`).join("\n");
+    return {
+      category: "Fun",
+      reply: `🧠 *Trivia Quiz (${category})*\n\n${questionText}\n\n${optsText}\n\n_Reply with \`${prefix}quiz A\` (or B/C/D) to answer!_`,
+    };
   }
 
   if (command === "truth") {

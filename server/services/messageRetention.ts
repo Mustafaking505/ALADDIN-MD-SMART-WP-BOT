@@ -7,7 +7,8 @@ const RETAINED_MEDIA_DIR = path.resolve(process.cwd(), "data/retained_media");
 const HOSTED_MEDIA_DIR = path.resolve(process.cwd(), "data/hosted_media");
 const MAX_RETAINED_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MB safety cap for videos/images
 const groupPolicyCache = new Map<string, { policy: GroupPolicy; cachedAt: number }>();
-const GROUP_POLICY_CACHE_TTL_MS = 60000;
+const inFlightGroupPolicyLoads = new Map<string, Promise<GroupPolicy>>();
+const GROUP_POLICY_CACHE_TTL_MS = 180_000;
 
 interface RecentRetainedEntry {
   waMessageId: string;
@@ -75,74 +76,90 @@ export async function getOrCreateGroupPolicy(
     }
   }
 
-  const db = getDb();
-  const now = new Date().toISOString();
-  const res = await db.execute({
-    sql: `SELECT * FROM groups WHERE jid = ?`,
-    args: [jid],
-  });
+  const inFlight = inFlightGroupPolicyLoads.get(jid);
+  if (inFlight && !name) return inFlight;
 
-  if (res.rows.length > 0) {
-    const r = res.rows[0];
-    if (name && name !== String(r.name)) {
-      void db
-        .execute({
-          sql: `UPDATE groups SET name = ?, updated_at = ? WHERE jid = ?`,
-          args: [name.slice(0, 120), now, jid],
-        })
-        .catch(() => {});
+  const loadPromise = (async (): Promise<GroupPolicy> => {
+    const db = getDb();
+    const now = new Date().toISOString();
+    const res = await db.execute({
+      sql: `SELECT * FROM groups WHERE jid = ?`,
+      args: [jid],
+    });
+
+    if (res.rows.length > 0) {
+      const r = res.rows[0];
+      if (name && name !== String(r.name)) {
+        void db
+          .execute({
+            sql: `UPDATE groups SET name = ?, updated_at = ? WHERE jid = ?`,
+            args: [name.slice(0, 120), now, jid],
+          })
+          .catch(() => {});
+      }
+      let badwords: string[] = DEFAULT_BADWORDS;
+      try {
+        const parsed = JSON.parse(String(r.badwords_json || "[]")) as string[];
+        if (Array.isArray(parsed) && parsed.length > 0) badwords = parsed;
+      } catch {
+        badwords = DEFAULT_BADWORDS;
+      }
+      const policy: GroupPolicy = {
+        jid: String(r.jid),
+        name: name || String(r.name || jid),
+        welcome_enabled: Number(r.welcome_enabled ?? 1),
+        goodbye_enabled: Number(r.goodbye_enabled ?? 1),
+        antilink: Number(r.antilink ?? 0),
+        antispam: Number(r.antispam ?? 0),
+        antibadword: Number(r.antibadword ?? 0),
+        badwords,
+        antitag: Number(r.antitag ?? 0),
+        antibot: Number(r.antibot ?? 0),
+        muted: Number(r.muted ?? 0),
+        antidelete: Number(r.antidelete ?? 0),
+        antiedit: Number(r.antiedit ?? 0),
+        updated_at: String(r.updated_at),
+      };
+      groupPolicyCache.set(jid, { policy, cachedAt: Date.now() });
+      return policy;
     }
-    let badwords: string[] = DEFAULT_BADWORDS;
-    try {
-      const parsed = JSON.parse(String(r.badwords_json || "[]")) as string[];
-      if (Array.isArray(parsed) && parsed.length > 0) badwords = parsed;
-    } catch {
-      badwords = DEFAULT_BADWORDS;
-    }
+
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO groups (jid, name, welcome_enabled, goodbye_enabled, antilink, antispam, antibadword, badwords_json, antitag, antibot, muted, antidelete, antiedit, updated_at)
+            VALUES (?, ?, 1, 1, 0, 0, 0, ?, 0, 0, 0, 0, 0, ?)`,
+      args: [jid, (name || jid).slice(0, 120), JSON.stringify(DEFAULT_BADWORDS), now],
+    });
+
     const policy: GroupPolicy = {
-      jid: String(r.jid),
-      name: name || String(r.name || jid),
-      welcome_enabled: Number(r.welcome_enabled ?? 1),
-      goodbye_enabled: Number(r.goodbye_enabled ?? 1),
-      antilink: Number(r.antilink ?? 0),
-      antispam: Number(r.antispam ?? 0),
-      antibadword: Number(r.antibadword ?? 0),
-      badwords,
-      antitag: Number(r.antitag ?? 0),
-      antibot: Number(r.antibot ?? 0),
-      muted: Number(r.muted ?? 0),
-      antidelete: Number(r.antidelete ?? 0),
-      antiedit: Number(r.antiedit ?? 0),
-      updated_at: String(r.updated_at),
+      jid,
+      name: name || jid,
+      welcome_enabled: 1,
+      goodbye_enabled: 1,
+      antilink: 0,
+      antispam: 0,
+      antibadword: 0,
+      badwords: DEFAULT_BADWORDS,
+      antitag: 0,
+      antibot: 0,
+      muted: 0,
+      antidelete: 0,
+      antiedit: 0,
+      updated_at: now,
     };
     groupPolicyCache.set(jid, { policy, cachedAt: Date.now() });
     return policy;
+  })();
+
+  if (!name) {
+    inFlightGroupPolicyLoads.set(jid, loadPromise);
   }
-
-  await db.execute({
-    sql: `INSERT INTO groups (jid, name, welcome_enabled, goodbye_enabled, antilink, antispam, antibadword, badwords_json, antitag, antibot, muted, antidelete, antiedit, updated_at)
-          VALUES (?, ?, 1, 1, 0, 0, 0, ?, 0, 0, 0, 0, 0, ?)`,
-    args: [jid, (name || jid).slice(0, 120), JSON.stringify(DEFAULT_BADWORDS), now],
-  });
-
-  const policy: GroupPolicy = {
-    jid,
-    name: name || jid,
-    welcome_enabled: 1,
-    goodbye_enabled: 1,
-    antilink: 0,
-    antispam: 0,
-    antibadword: 0,
-    badwords: DEFAULT_BADWORDS,
-    antitag: 0,
-    antibot: 0,
-    muted: 0,
-    antidelete: 0,
-    antiedit: 0,
-    updated_at: now,
-  };
-  groupPolicyCache.set(jid, { policy, cachedAt: Date.now() });
-  return policy;
+  try {
+    return await loadPromise;
+  } finally {
+    if (inFlightGroupPolicyLoads.get(jid) === loadPromise) {
+      inFlightGroupPolicyLoads.delete(jid);
+    }
+  }
 }
 
 export async function updateGroupPolicy(
@@ -293,7 +310,7 @@ export async function recordMessageForRetention(params: {
       ensureDir(RETAINED_MEDIA_DIR);
       const file = `${crypto.randomBytes(8).toString("hex")}${ext}`;
       const dest = path.resolve(RETAINED_MEDIA_DIR, file);
-      fs.writeFileSync(dest, usableBuffer);
+      await fs.promises.writeFile(dest, usableBuffer);
       mediaPath = file;
     } else if (
       active.antiDelete &&

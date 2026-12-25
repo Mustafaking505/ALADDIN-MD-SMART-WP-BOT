@@ -87,12 +87,11 @@ export async function handleDelightAndVipCommand(
       `┃ 4️⃣ Official updates ke liye *JOIN OFFICIAL CHANNEL* button par tap karein.`,
       `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
       ``,
-      `💎 _Provided by LAIBA QUEEN & MUSTAFA KING (TEAM 7T9)_`,
+      `💎 _Provided by MUSTAFA KING (TEAM 7T9)_`,
     ].join("\n");
 
     return {
       category: "Fun",
-      skipEnvelope: true,
       reply,
       imageDataUrl: bannerDataUrl,
       ctaButtons: [
@@ -862,7 +861,6 @@ export async function handleDelightAndVipCommand(
     const exp = user.vip_until ? user.vip_until.slice(0, 10) : "Lifetime / Owner";
     return {
       category: "VIP",
-      skipEnvelope: true,
       imageDataUrl: await getMenuBannerDataUrl(settings),
       reply: [
         `┏━━〔 💎 *ᴀʟᴀᴅᴅɪɴ ᴠɪᴘ ʀᴏʏᴀʟ ᴍᴇɴᴜ* 〕━━┓`,
@@ -885,7 +883,7 @@ export async function handleDelightAndVipCommand(
         `┃ ⬡ 📋 ${prefix}ᴠɪᴘᴍᴇɴᴜ — Show this VIP Portal`,
         `┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`,
         ``,
-        `ᴘʀᴏᴠɪᴅᴇ ʙʏ ʟᴀɪʙᴀ ǫᴜᴇᴇɴ & ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`,
+        `ᴘʀᴏᴠɪᴅᴇ ʙʏ ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ`,
       ].join("\n"),
     };
   }
@@ -1161,48 +1159,90 @@ export async function handleDelightAndVipCommand(
         reply: `🌐 Usage: \`${prefix}whois openai.com\``,
       };
     }
-    try {
-      const res = await fetchWithTimeout(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {
-        timeoutMs: 8000,
-      });
-      if (!res.ok) {
+    const tld = domain.split(".").pop() || "";
+    const rdapEndpoints: string[] = [];
+    if (tld === "com") rdapEndpoints.push(`https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "net") rdapEndpoints.push(`https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "org") rdapEndpoints.push(`https://rdap.publicinterestregistry.org/rdap/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "io") rdapEndpoints.push(`https://rdap.nic.io/domain/${encodeURIComponent(domain)}`);
+    else if (tld === "ai") rdapEndpoints.push(`https://rdap.nic.ai/domain/${encodeURIComponent(domain)}`);
+    rdapEndpoints.push(`https://rdap.org/domain/${encodeURIComponent(domain)}`);
+
+    for (const endpoint of rdapEndpoints) {
+      try {
+        const res = await fetchWithTimeout(endpoint, {
+          timeoutMs: 4500,
+          headers: {
+            "User-Agent": "ALADDIN-MD79-RDAP/2.3",
+            Accept: "application/rdap+json, application/json",
+          },
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          ldhName?: string;
+          status?: string[];
+          events?: Array<{ eventAction?: string; eventDate?: string }>;
+          nameservers?: Array<{ ldhName?: string }>;
+        };
+        const reg = data.events?.find((e) => e.eventAction === "registration")?.eventDate?.slice(0, 10) || "Unknown";
+        const exp = data.events?.find((e) => e.eventAction === "expiration")?.eventDate?.slice(0, 10) || "Unknown";
+        const ns = (data.nameservers || [])
+          .map((n) => n.ldhName)
+          .filter(Boolean)
+          .slice(0, 4)
+          .join(", ");
+
         return {
           category: "VIP",
-          status: "error",
-          reply: `⚠️ RDAP WHOIS unavailable for \`${domain}\` (HTTP ${res.status}).`,
+          reply: [
+            `🌐 *VIP RDAP WHOIS — ${data.ldhName || domain}*`,
+            `• Registered: *${reg}*`,
+            `• Expires: *${exp}*`,
+            `• Nameservers: ${ns || "N/A"}`,
+            `• Status: ${(data.status || []).slice(0, 3).join(", ") || "Active"}`,
+          ].join("\n"),
+        };
+      } catch {
+        // Try next RDAP server
+      }
+    }
+
+    // DNS fallback when registry RDAP rate-limits
+    try {
+      const [aRes, nsRes, mxRes] = await Promise.all([
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=A`, { timeoutMs: 4000 }),
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=NS`, { timeoutMs: 4000 }),
+        fetchWithTimeout(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=MX`, { timeoutMs: 4000 }),
+      ]);
+      const aJson = aRes.ok ? ((await aRes.json()) as { Answer?: Array<{ data: string }>; Status?: number }) : {};
+      const nsJson = nsRes.ok ? ((await nsRes.json()) as { Answer?: Array<{ data: string }> }) : {};
+      const mxJson = mxRes.ok ? ((await mxRes.json()) as { Answer?: Array<{ data: string }> }) : {};
+      const ips = (aJson.Answer || []).map((x) => x.data).slice(0, 4).join(", ");
+      const nss = (nsJson.Answer || []).map((x) => x.data.replace(/\.$/, "")).slice(0, 4).join(", ");
+      const mxs = (mxJson.Answer || []).map((x) => x.data.replace(/\.$/, "")).slice(0, 3).join(", ");
+      if (ips || nss || mxs) {
+        return {
+          category: "VIP",
+          reply: [
+            `🌐 *VIP Domain Intelligence — ${domain}*`,
+            `• DNS Status: *Active ✅*`,
+            ips ? `• IPv4 Records: ${ips}` : "",
+            nss ? `• Nameservers: ${nss}` : "",
+            mxs ? `• Mail Servers: ${mxs}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
         };
       }
-      const data = (await res.json()) as {
-        ldhName?: string;
-        status?: string[];
-        events?: Array<{ eventAction?: string; eventDate?: string }>;
-        nameservers?: Array<{ ldhName?: string }>;
-      };
-      const reg = data.events?.find((e) => e.eventAction === "registration")?.eventDate?.slice(0, 10) || "Unknown";
-      const exp = data.events?.find((e) => e.eventAction === "expiration")?.eventDate?.slice(0, 10) || "Unknown";
-      const ns = (data.nameservers || [])
-        .map((n) => n.ldhName)
-        .filter(Boolean)
-        .slice(0, 4)
-        .join(", ");
-
-      return {
-        category: "VIP",
-        reply: [
-          `🌐 *VIP RDAP WHOIS — ${data.ldhName || domain}*`,
-          `• Registered: *${reg}*`,
-          `• Expires: *${exp}*`,
-          `• Nameservers: ${ns || "N/A"}`,
-          `• Status: ${(data.status || []).slice(0, 3).join(", ") || "Active"}`,
-        ].join("\n"),
-      };
     } catch {
-      return {
-        category: "VIP",
-        status: "error",
-        reply: "⚠️ Domain WHOIS lookup timed out.",
-      };
+      // Ignore
     }
+
+    return {
+      category: "VIP",
+      status: "error",
+      reply: `⚠️ Domain lookup failed for \`${domain}\`. Please check the domain spelling.`,
+    };
   }
 
   // 11. .vipstory

@@ -396,7 +396,6 @@ export async function handleIllusionSoundToolsCommand(
     const styled = renderFontStyle(styleIdx, text);
     return {
       category: "Illusionist",
-      skipEnvelope: true,
       reply: `✨ *Font Style #${styleIdx}:*\n\n${styled}`,
     };
   }

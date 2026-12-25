@@ -57,7 +57,6 @@ export interface CommandResult {
   setProfilePictureBase64?: string;
   audioDataUrl?: string;
   videoDataUrl?: string;
-  fallbackVideoUrls?: string[];
   fileDataUrl?: string;
   fileName?: string;
   ctaButton?: {

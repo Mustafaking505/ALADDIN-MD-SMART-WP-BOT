@@ -2,12 +2,11 @@ import { createClient, type Client } from "@libsql/client";
 import fs from "node:fs";
 import path from "node:path";
 import { ENV } from "../config/env.ts";
-import { setCachedServerProfileId } from "../config/serverProfiles.ts";
 
 let client: Client | null = null;
 let settingsCache: Record<string, string> | null = null;
 let settingsCacheAt = 0;
-const SETTINGS_CACHE_TTL_MS = 30000;
+const SETTINGS_CACHE_TTL_MS = 120_000;
 
 export function invalidateSettingsCache(): void {
   settingsCache = null;
@@ -35,6 +34,23 @@ export function getDb(): Client {
 
 export async function initDatabase(): Promise<void> {
   const db = getDb();
+
+  if (ENV.DATABASE_URL.startsWith("file:")) {
+    const pragmas = [
+      `PRAGMA journal_mode = WAL`,
+      `PRAGMA synchronous = NORMAL`,
+      `PRAGMA busy_timeout = 5000`,
+      `PRAGMA temp_store = MEMORY`,
+      `PRAGMA cache_size = -16000`,
+    ];
+    for (const p of pragmas) {
+      try {
+        await db.execute(p);
+      } catch {
+        // Ignore if unsupported
+      }
+    }
+  }
 
   const statements = [
     `CREATE TABLE IF NOT EXISTS settings (
@@ -228,6 +244,42 @@ export async function initDatabase(): Promise<void> {
       creds_bundle_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS sudo_users (
+      phone TEXT PRIMARY KEY,
+      label TEXT NOT NULL DEFAULT '',
+      added_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info',
+      read INTEGER NOT NULL DEFAULT 0,
+      meta_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(id DESC)`,
+    `CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      endpoint TEXT UNIQUE NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS reconnection_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      status_code INTEGER,
+      reason TEXT NOT NULL DEFAULT '',
+      attempt INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`,
   ];
 
   for (const sql of statements) {
@@ -290,11 +342,45 @@ export async function initDatabase(): Promise<void> {
     viewonce_notice_enabled: "false",
     antionce_enabled: "false",
     autoreact_enabled: "false",
+    autoreact_mode: "all",
+    reactemojis: "⚡,👑,🔥,💎,🚀,✨,❤️,💜",
+    owneremojis: "👑,⭐,💎,⚡,🔥",
     alwayson_enabled: "false",
+    online: "true",
+    autoread: "false",
+    autotyping: "false",
+    recording: "false",
+    statusview: "false",
+    statuslike: "false",
+    statusemoji: "❤️,🔥,😍,⚡,👑,✨,💯",
+    mentionreply: "false",
+    setmentionreply:
+      "Assalam-o-Alaikum! Main ALADDIN MD𝟽𝟿 hoon — koi madad chahiye to .menu bhejein ya mujhse poochein.",
+    mentionreply_ai: "false",
+    mentionreply_groups_json: "{}",
+    welcome_enabled: "false",
+    goodbye_enabled: "false",
+    antistatus: "off",
+    antilink_mode: "off",
+    anticall: "false",
+    anticallmsg: "false",
+    anticallmsg_text:
+      "📵 Calls are automatically declined on this WhatsApp Bot number. Please send a text message instead.",
+    adminaction: "warn",
+    antivv: "false",
+    autovv: "false",
+    mode: "public",
+    description:
+      "ALADDIN MD𝟽𝟿 — Multi-Device WhatsApp Automation & AI Assistant by MUSTAFA KING.",
+    stickername: "ALADDIN MD𝟽𝟿|TEAM 7T9",
+    delpath: "inbox",
+    push_notify_connection: "true",
+    push_notify_commands: "false",
+    push_notify_messages: "false",
+    push_notify_errors: "true",
     wa_connect_lock_enabled: "false",
     wa_connect_passcode_hash: "",
     wa_connect_passcode_salt: "",
-    active_server_profile: "core_sg_7t9",
   };
 
   for (const [key, value] of Object.entries(defaultSettings)) {
@@ -361,6 +447,24 @@ export async function initDatabase(): Promise<void> {
     args: [],
   });
 
+  // Ensure legacy secondary owner branding ("LAIBA QUEEN") is completely absent from DB
+  await db.execute({
+    sql: `DELETE FROM users WHERE LOWER(name) LIKE '%laiba%'`,
+    args: [],
+  });
+  await db.execute({
+    sql: `DELETE FROM custom_commands WHERE LOWER(trigger) LIKE '%laiba%' OR LOWER(response) LIKE '%laiba%'`,
+    args: [],
+  });
+  await db.execute({
+    sql: `DELETE FROM auto_replies WHERE LOWER(keyword) LIKE '%laiba%' OR LOWER(response) LIKE '%laiba%'`,
+    args: [],
+  });
+  await db.execute({
+    sql: `UPDATE settings SET value = 'MUSTAFA KING' WHERE LOWER(value) LIKE '%laiba%'`,
+    args: [],
+  });
+
   const defaultAutoReplies = [
     {
       keyword: "assalam",
@@ -424,9 +528,6 @@ export async function getSettingsMap(): Promise<Record<string, string>> {
   for (const row of res.rows) {
     map[String(row.key)] = String(row.value);
   }
-  if (map.active_server_profile) {
-    setCachedServerProfileId(map.active_server_profile);
-  }
   settingsCache = map;
   settingsCacheAt = now;
   return map;
@@ -440,13 +541,16 @@ export async function setSetting(key: string, value: string): Promise<void> {
           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     args: [key, value, now],
   });
-  if (key === "active_server_profile") {
-    setCachedServerProfileId(value);
-  }
   if (settingsCache) {
     settingsCache[key] = value;
     settingsCacheAt = Date.now();
   }
+}
+
+let errorNotifier: ((source: string, message: string) => void) | null = null;
+
+export function setErrorNotifier(fn: (source: string, message: string) => void): void {
+  errorNotifier = fn;
 }
 
 export async function logError(source: string, err: unknown): Promise<void> {
@@ -458,6 +562,9 @@ export async function logError(source: string, err: unknown): Promise<void> {
       sql: `INSERT INTO error_logs (source, message, stack, created_at) VALUES (?, ?, ?, ?)`,
       args: [source, message.slice(0, 1000), stack.slice(0, 2000), new Date().toISOString()],
     });
+    if (errorNotifier) {
+      errorNotifier(source, message.slice(0, 300));
+    }
   } catch {
     // Ignore recursive logging failure
   }

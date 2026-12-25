@@ -217,18 +217,25 @@ export interface AdminDiagnosticsData {
   }>;
 }
 
-export interface ServerProfileItem {
-  id: string;
-  name: string;
-  shortLabel: string;
-  tier: "core" | "turbo";
-  region: string;
-  speedRating: string;
-  description: string;
-  keepAliveIntervalMs: number;
-  raceMirrors: boolean;
-  composingDelayMs: number;
-  latencyMs?: number;
-  reachable?: boolean;
+export interface NotificationRow {
+  id: number;
+  type: string;
+  title: string;
+  body: string;
+  severity: "info" | "success" | "warning" | "error";
+  read: boolean;
+  meta: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ReconnectionEventRow {
+  id: number;
+  session_id: string;
+  event_type: string;
+  status_code: number | null;
+  reason: string;
+  attempt: number;
+  duration_ms: number;
+  created_at: string;
 }
 

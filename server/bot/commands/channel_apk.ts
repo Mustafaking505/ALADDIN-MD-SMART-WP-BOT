@@ -233,27 +233,6 @@ const EXACT_COMMAND_DOCS: Record<string, CommandDoc> = {
     romanUrdu: "WhatsApp account ko ban hone se bachane ke liye smart delay aur rate shield lagata hai.",
     example: ".protectionwp on",
   },
-  public: {
-    syntax: ".public <on|off|status>",
-    category: "Privacy & Security",
-    summary: "Controls per-user bot access. ON allows others to use bot commands on your number; OFF locks your bot strictly to you.",
-    romanUrdu: "ON ho to doosre users bhi aapke bot ke commands use kar sakte hain; OFF ho to sirf aap khud use kar sakte hain.",
-    example: ".public off",
-  },
-  autoreaction: {
-    syntax: ".autoreaction <on|off|status>",
-    category: "Automation",
-    summary: "Automatically reacts with rotating emojis to every incoming chat message and bot reply when ON.",
-    romanUrdu: "ON karne par chats mein jisse baat ho rahi hai uske har message aur bot replies par emoji react hota hai.",
-    example: ".autoreaction on",
-  },
-  autoreact: {
-    syntax: ".autoreact <on|off|status>",
-    category: "Automation",
-    summary: "Alias for .autoreaction — toggles automatic emoji reactions on incoming chat messages and bot replies.",
-    romanUrdu: "Chat ke har message aur bot replies par emoji reaction ON/OFF karta hai.",
-    example: ".autoreact on",
-  },
   down: {
     syntax: ".down <TikTok/IG/YT/FB/X video URL>",
     category: "Social",
@@ -365,13 +344,6 @@ const EXACT_COMMAND_DOCS: Record<string, CommandDoc> = {
     summary: "Automatically translates every incoming English message into Roman English and sends it privately to your own WhatsApp DM.",
     romanUrdu: "On karne par har aane wala English message khud ba khud Roman English mein badal kar aapke apne DM mein send ho jata hai.",
     example: ".translatern on",
-  },
-  song3: {
-    syntax: ".song3 <any English song / remix / indie / artist>",
-    category: "Music",
-    summary: "All-English Music Engine covering famous Billboard hits plus rare, indie, nightcore & underground tracks with cover artwork & WhatsApp MP3 audio.",
-    romanUrdu: "Mashhoor ya ghair-mashhoor koi bhi English gaana cover photo aur MP3 audio ke sath seedha WhatsApp pe bhejta hai.",
-    example: ".song3 Linkin Park In The End",
   },
 };
 
@@ -649,7 +621,6 @@ export async function handleChannelAndApkCommand(
     const botTitle = toSmallCaps(settings.bot_name || "ALADDIN MD 79");
     return {
       category: "System",
-      skipEnvelope: true,
       imageDataUrl: bannerDataUrl,
       audioDataUrl: phonk.audioDataUrl,
       isVoiceNote: true,
@@ -658,7 +629,7 @@ export async function handleChannelAndApkCommand(
         `┃ 🎧 *Phonk Voice Note:* ${phonk.trackTitle}`,
         `┃ 🎙️ *Format:* OGG Opus PTT (Har bar naya Phonk!)`,
         `┃ 🪐 *Team:* TEAM 7T9 🚩`,
-        `┃ 💎 *Owners:* LAIBA QUEEN & MUSTAFA KING`,
+        `┃ 💎 *Owner:* MUSTAFA KING`,
         `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
       ].join("\n"),
       ctaButton: {
@@ -675,7 +646,6 @@ export async function handleChannelAndApkCommand(
     const bannerDataUrl = await getMenuBannerDataUrl(settings);
     return {
       category: "System",
-      skipEnvelope: true,
       imageDataUrl: bannerDataUrl,
       reply: `${buildMainFeaturesBlock()}\n\n${buildIxUpdateSectionBlock()}`,
       ctaButton: {
@@ -1133,7 +1103,6 @@ export async function handleChannelAndApkCommand(
     return {
       ...mapped,
       category: "MiNi REACTOR",
-      skipEnvelope: true,
       reply: `${channelPostText}${publishedNote}`,
       ctaButton: {
         label: "JOIN OFFICIAL CHANNEL 🔔",
@@ -1204,7 +1173,6 @@ export async function handleChannelAndApkCommand(
 
     return {
       category: "MiNi REACTOR",
-      skipEnvelope: true,
       videoDataUrl: media.videoUrl,
       reply: `${postText}${publishedNote}`,
       ctaButton: {
