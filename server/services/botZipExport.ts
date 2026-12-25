@@ -5,11 +5,13 @@ import JSZip from "jszip";
 const ROOT_FILES_WHITELIST = [
   ".env.example",
   ".gitignore",
+  ".node-version",
   "README.md",
   "favicon.ico",
   "index.html",
   "metadata.json",
   "package.json",
+  "railway.json",
   "server.ts",
   "tsconfig.json",
   "vite.config.ts",

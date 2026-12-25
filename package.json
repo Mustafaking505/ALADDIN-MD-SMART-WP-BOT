@@ -12,7 +12,7 @@
     "lint": "tsc --noEmit"
   },
   "engines": {
-    "node": ">=22.14.0"
+    "node": ">=22.18.0"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",
