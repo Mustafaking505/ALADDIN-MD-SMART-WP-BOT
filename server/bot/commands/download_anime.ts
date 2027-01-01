@@ -1,3 +1,4 @@
+import { downloadTopVideo } from "../../services/ytdlp.ts";
 import sharp from "sharp";
 import { ENV, fetchWithTimeout } from "../../config/env.ts";
 import { isSafePublicUrl } from "../../security/auth.ts";
@@ -1288,6 +1289,14 @@ export async function handleDownloadAndAnimeCommand(
           reply: `🎬 *Video2 Ready (${media.platform})*\n• Title: *${media.title}*`,
         };
       }
+    }
+    const clip = urlMatch ? null : await downloadTopVideo(rawArgs.trim());
+    if (clip) {
+      return {
+        category: "Download",
+        videoDataUrl: clip.dataUrl,
+        reply: `🎬 *${clip.title}*`,
+      };
     }
     const yt = await searchYoutubeVideosPublic(rawArgs.trim(), 4);
     if (yt.length > 0) {

@@ -1,5 +1,6 @@
 import { ENV, fetchWithTimeout } from "../../config/env.ts";
 import { isSafePublicUrl } from "../../security/auth.ts";
+import { downloadVideo } from "../../services/ytdlp.ts";
 import type { CommandContext, CommandResult } from "../types.ts";
 
 interface ResolvedVideoMedia {
@@ -55,6 +56,12 @@ export async function resolveUniversalVideo(rawUrl: string): Promise<ResolvedVid
   // 1. Direct video file / CDN video stream check
   if (/\.(mp4|mov|webm|m4v)(\?|$)/i.test(lower)) {
     return { videoUrl: url, title: "Direct Video Stream", platform: "Direct Video" };
+  }
+
+  // yt-dlp first; the web APIs below are only a fallback
+  const local = await downloadVideo(url);
+  if (local) {
+    return { videoUrl: local.dataUrl, title: local.title, platform: new URL(url).hostname.replace(/^www\./, "") };
   }
 
   // 2. TikTok

@@ -49,24 +49,27 @@ function getTtsAi(): GoogleGenAI {
 
 // Used when no GEMINI_API_KEY is set (text only, no image input)
 async function generateKeylessText(prompt: string, system: string): Promise<string> {
-  const res = await fetchWithTimeout("https://text.pollinations.ai/openai", {
-    method: "POST",
-    timeoutMs: 25000,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "openai",
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
-    }),
-  });
-  const json = res.ok
-    ? ((await res.json()) as { choices?: { message?: { content?: string } }[] })
-    : null;
-  const text = json?.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error("Free AI server is busy. Please try again in a minute.");
-  return text;
+  // The free server limits bursts, so wait and try again before giving up
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 4000));
+    const res = await fetchWithTimeout("https://text.pollinations.ai/openai", {
+      method: "POST",
+      timeoutMs: 25000,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "openai",
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: prompt },
+        ],
+      }),
+    });
+    if (!res.ok) continue;
+    const json = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const text = json.choices?.[0]?.message?.content?.trim();
+    if (text) return text;
+  }
+  throw new Error("Free AI server is busy. Please try again in a minute.");
 }
 
 // Google Translate voice, used when no GEMINI_API_KEY is set. Max ~200 chars per request.
