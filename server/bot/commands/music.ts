@@ -969,7 +969,7 @@ export async function handleMusicCommand(
   // =========================================================================
   // 2. .play / .play2 — Direct Global Downloader Web (Deezer / Audius / iTunes)
   // =========================================================================
-  if (command === "play" || command === "play2") {
+  if (["play", "play2", "song3", "englishsong", "engsong"].includes(command)) {
     if (!rawArgs.trim()) {
       return {
         category: "Music",

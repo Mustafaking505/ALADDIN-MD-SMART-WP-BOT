@@ -225,84 +225,12 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
     "description": "AudioSticker command .blurface"
   },
   {
-    "command": ".crown",
-    "syntax": ".crown",
-    "example": ".crown",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .crown"
-  },
-  {
-    "command": ".dragon",
-    "syntax": ".dragon",
-    "example": ".dragon",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .dragon"
-  },
-  {
     "command": ".faceblur",
     "syntax": ".faceblur",
     "example": ".faceblur",
     "category": "AudioSticker",
     "tier": "Free",
     "description": "AudioSticker command .faceblur"
-  },
-  {
-    "command": ".flames",
-    "syntax": ".flames",
-    "example": ".flames",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .flames"
-  },
-  {
-    "command": ".grid",
-    "syntax": ".grid",
-    "example": ".grid",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .grid"
-  },
-  {
-    "command": ".holo",
-    "syntax": ".holo",
-    "example": ".holo",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .holo"
-  },
-  {
-    "command": ".shards",
-    "syntax": ".shards",
-    "example": ".shards",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .shards"
-  },
-  {
-    "command": ".shield",
-    "syntax": ".shield",
-    "example": ".shield",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .shield"
-  },
-  {
-    "command": ".skull",
-    "syntax": ".skull",
-    "example": ".skull",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .skull"
-  },
-  {
-    "command": ".starburst",
-    "syntax": ".starburst",
-    "example": ".starburst",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .starburst"
   },
   {
     "command": ".stickeraudio2",
@@ -319,14 +247,6 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
     "category": "AudioSticker",
     "tier": "Free",
     "description": "AudioSticker command .unblur"
-  },
-  {
-    "command": ".waves",
-    "syntax": ".waves",
-    "example": ".waves",
-    "category": "AudioSticker",
-    "tier": "Free",
-    "description": "AudioSticker command .waves"
   },
   {
     "command": ".cartoon",

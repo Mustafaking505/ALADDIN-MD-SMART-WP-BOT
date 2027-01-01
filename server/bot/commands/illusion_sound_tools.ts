@@ -1,3 +1,4 @@
+import { wrapWords } from "../../services/wrapText.ts";
 import crypto from "node:crypto";
 import sharp from "sharp";
 import { fetchWithTimeout } from "../../config/env.ts";
@@ -313,7 +314,7 @@ const RPG_TOOLS: Record<string, { cat: string; color1: string; color2: string; a
   conjurer: { cat: "SUMMON", color1: "#05120e", color2: "#047857", accent: "#a7f3d0", lore: "Dimensional Summoner — calls emerald titans onto the field." },
 };
 
-async function renderRpgToolCard(cmd: string, target: string): Promise<{ imageDataUrl: string; power: number; rank: string }> {
+async function renderRpgToolCard(cmd: string, target: string, photo?: Buffer): Promise<{ imageDataUrl: string; power: number; rank: string }> {
   const spec = RPG_TOOLS[cmd];
   const digest = crypto.createHash("sha256").update(`${cmd}:${target}`).digest();
   const power = 7200 + (digest.readUInt16BE(0) % 2800);
@@ -335,20 +336,33 @@ async function renderRpgToolCard(cmd: string, target: string): Promise<{ imageDa
       <rect x="28" y="28" width="904" height="524" rx="28" fill="rgba(0,0,0,0.46)" stroke="${spec.accent}" stroke-width="3.5"/>
       <circle cx="770" cy="240" r="145" fill="${spec.accent}" fill-opacity="0.14" stroke="${spec.accent}" stroke-width="2.5"/>
       <circle cx="770" cy="240" r="105" fill="none" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1.5" stroke-dasharray="10 6"/>
-      <text x="770" y="252" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="900" fill="${spec.accent}" text-anchor="middle">${rank.split(" ")[0]}</text>
+      <text x="770" y="${photo ? 428 : 252}" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="900" fill="${spec.accent}" text-anchor="middle">${rank.split(" ")[0]}</text>
       <rect x="64" y="64" width="250" height="38" rx="19" fill="${spec.accent}" fill-opacity="0.25" stroke="${spec.accent}" stroke-width="1.5"/>
       <text x="189" y="89" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="800" fill="${spec.accent}" text-anchor="middle" letter-spacing="3">${escapeXml(spec.cat)} CLASS</text>
       <text x="64" y="168" font-family="DejaVu Sans, Arial, sans-serif" font-size="56" font-weight="900" fill="#ffffff" letter-spacing="2">${escapeXml(cmd.toUpperCase())}</text>
       <text x="64" y="214" font-family="DejaVu Sans, Arial, sans-serif" font-size="24" font-weight="700" fill="${spec.accent}">WIELDER: ${escapeXml(target.slice(0, 26).toUpperCase())}</text>
-      <text x="64" y="275" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#e2e8f0">${escapeXml(spec.lore.slice(0, 56))}</text>
-      <text x="64" y="303" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#e2e8f0">${escapeXml(spec.lore.slice(56))}</text>
+      ${wrapWords(spec.lore, 50, 3)
+        .map((line, i) => `<text x="64" y="${270 + i * 28}" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" fill="#e2e8f0">${escapeXml(line)}</text>`)
+        .join("")}
       <rect x="64" y="355" width="520" height="92" rx="18" fill="rgba(0,0,0,0.62)" stroke="${spec.accent}" stroke-opacity="0.5" stroke-width="1.5"/>
       <text x="92" y="395" font-family="DejaVu Sans, Arial, sans-serif" font-size="22" font-weight="800" fill="#ffffff">PWR ${power}  |  ATK ${atk}  |  DEF ${def}  |  SPD ${spd}</text>
       <text x="92" y="428" font-family="DejaVu Sans, Arial, sans-serif" font-size="16" font-weight="700" fill="${spec.accent}">TIER: ${rank} · ALADDIN MD 7T9</text>
       <text x="480" y="514" font-family="DejaVu Sans, Arial, sans-serif" font-size="17" font-weight="700" fill="#94a3b8" text-anchor="middle" letter-spacing="4">TEAM 7T9 RPG TOOLS EDITION</text>
     </svg>`
   );
-  const out = await sharp(svg).png().toBuffer();
+  let card = sharp(svg);
+  if (photo) {
+    // The attached photo becomes the character portrait inside the emblem ring.
+    const mask = Buffer.from(`<svg width="280" height="280"><circle cx="140" cy="140" r="140"/></svg>`);
+    const portrait = await sharp(photo)
+      .rotate()
+      .resize(280, 280, { fit: "cover", position: "attention" })
+      .composite([{ input: mask, blend: "dest-in" }])
+      .png()
+      .toBuffer();
+    card = card.composite([{ input: portrait, left: 630, top: 100 }]);
+  }
+  const out = await card.png().toBuffer();
   return { imageDataUrl: `data:image/png;base64,${out.toString("base64")}`, power, rank };
 }
 
@@ -468,7 +482,9 @@ export async function handleIllusionSoundToolsCommand(
   // 5. TOOLS — 43 Fantasy / Disaster RPG Cards
   if (command in RPG_TOOLS) {
     const target = rawArgs.trim() || user.name || "Champion";
-    const card = await renderRpgToolCard(command, target);
+    const photo =
+      ctx.attachment?.type === "image" ? Buffer.from(ctx.attachment.base64, "base64") : undefined;
+    const card = await renderRpgToolCard(command, target, photo);
     const spec = RPG_TOOLS[command];
     return {
       category: "RPG Tools",
