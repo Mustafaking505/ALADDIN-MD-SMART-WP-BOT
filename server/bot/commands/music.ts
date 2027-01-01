@@ -1,3 +1,4 @@
+import { downloadTopVideo } from "../../services/ytdlp.ts";
 import { ENV, fetchWithTimeout } from "../../config/env.ts";
 import { getMenuBannerDataUrl } from "../../services/phonkMenu.ts";
 import type { CommandContext, CommandResult } from "../types.ts";
@@ -1290,6 +1291,14 @@ export async function handleMusicCommand(
         reply: `Usage: ${prefix}video <song or video title>`,
       };
     }
+    const clip = await downloadTopVideo(rawArgs.trim());
+    if (clip) {
+      return {
+        category: "Music",
+        videoDataUrl: clip.dataUrl,
+        reply: `🎬 *${clip.title}*`,
+      };
+    }
     try {
       const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
         rawArgs
@@ -1467,6 +1476,14 @@ export async function handleMusicCommand(
     }
 
     // .ytmp4
+    const clip = await downloadTopVideo(rawArgs.trim());
+    if (clip) {
+      return {
+        category: "Music",
+        videoDataUrl: clip.dataUrl,
+        reply: `📽️ *${clip.title}*`,
+      };
+    }
     try {
       const mvRes = await fetchWithTimeout(
         `https://itunes.apple.com/search?term=${encodeURIComponent(

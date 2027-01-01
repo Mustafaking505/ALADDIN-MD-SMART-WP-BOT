@@ -2567,6 +2567,8 @@ async function dispatchRichReply(
         output.fileDataUrl.toLowerCase().includes(".apk");
       const docMime = isApk
         ? "application/vnd.android.package-archive"
+        : (output.fileName || "").endsWith(".mp4")
+        ? "video/mp4"
         : "application/octet-stream";
       try {
         const sent = await activeSock.sendMessage(

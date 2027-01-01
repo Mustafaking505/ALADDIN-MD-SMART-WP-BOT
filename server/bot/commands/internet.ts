@@ -3,6 +3,46 @@ import { ENV, fetchWithTimeout } from "../../config/env.ts";
 import { isSafePublicUrl } from "../../security/auth.ts";
 import type { CommandContext, CommandResult } from "../types.ts";
 
+// Films published this long ago are public domain (US rule: 96 years)
+async function findPublicDomainMovie(title: string) {
+  const words = title.replace(/[^\p{L}\p{N} ]/gu, " ").trim();
+  if (!words) return null;
+  const lastYear = new Date().getFullYear() - 96;
+  try {
+    const q = `title:(${words.toLowerCase()}) AND mediatype:movies AND collection:feature_films AND year:[1890 TO ${lastYear}]`;
+    const res = await fetchWithTimeout(
+      `https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&fl[]=title&fl[]=year&sort[]=downloads+desc&rows=5&output=json`,
+      { timeoutMs: 10000 }
+    );
+    const json = (await res.json()) as {
+      response?: { docs?: { identifier: string; title: string; year: number }[] };
+    };
+    const wanted = words.toLowerCase().split(/\s+/).join(" ");
+    for (const doc of json.response?.docs || []) {
+      // Only a title that starts with what was asked, so a sequel or remake is not sent by mistake
+      const found = String(doc.title).toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").replace(/\s+/g, " ").trim();
+      if (!found.replace(/^(the|a) /, "").startsWith(wanted.replace(/^(the|a) /, ""))) continue;
+      const meta = (await (
+        await fetchWithTimeout(`https://archive.org/metadata/${doc.identifier}`, { timeoutMs: 10000 })
+      ).json()) as { files?: { name: string; size?: string }[] };
+      const file = (meta.files || [])
+        .filter((f) => f.name.endsWith(".mp4") && Number(f.size) > 5e6 && Number(f.size) < 900e6)
+        .sort((a, b) => Number(a.size) - Number(b.size))[0];
+      if (!file) continue;
+      return {
+        title: doc.title,
+        year: doc.year,
+        url: `https://archive.org/download/${doc.identifier}/${encodeURIComponent(file.name)}`,
+        fileName: `${words}.mp4`,
+        sizeMb: Math.round(Number(file.size) / 1e6),
+      };
+    }
+  } catch {
+    // Fall back to movie info
+  }
+  return null;
+}
+
 export async function handleInternetCommand(
   ctx: CommandContext
 ): Promise<CommandResult | null> {
@@ -296,6 +336,19 @@ export async function handleInternetCommand(
       return { category: "Internet", reply: `Usage: ${prefix}movie <movie or show title>` };
     }
     try {
+      const free = await findPublicDomainMovie(rawArgs);
+      if (free) {
+        return {
+          category: "Internet",
+          fileDataUrl: free.url,
+          fileName: free.fileName,
+          reply: `🎬 *${free.title} (${free.year})*\n• Public domain film (Internet Archive)\n• Size: ${free.sizeMb} MB`,
+        };
+      }
+      const links = [
+        `• Trailer: https://www.youtube.com/results?search_query=${encodeURIComponent(`${rawArgs} trailer`)}`,
+        `• Where to watch: https://www.justwatch.com/pk/search?q=${encodeURIComponent(rawArgs)}`,
+      ];
       if (ENV.OMDB_API_KEY) {
         const res = await fetchWithTimeout(
           `https://www.omdbapi.com/?t=${encodeURIComponent(rawArgs)}&apikey=${encodeURIComponent(
@@ -314,6 +367,7 @@ export async function handleInternetCommand(
               `• Director: ${m.Director}`,
               `• Cast: ${m.Actors}`,
               `• Plot: ${m.Plot}`,
+              ...links,
             ].join("\n"),
           };
         }
@@ -339,7 +393,7 @@ export async function handleInternetCommand(
       if (!film) {
         return {
           category: "Internet",
-          reply: `🎬 Movie "${rawArgs}" not found.`,
+          reply: [`🎬 *${rawArgs}*`, ...links].join("\n"),
         };
       }
       return {
@@ -350,6 +404,7 @@ export async function handleInternetCommand(
           `• Genre: ${film.primaryGenreName || "Film"}`,
           `• Synopsis: ${(film.longDescription || "N/A").slice(0, 400)}`,
           `• Link: ${film.trackViewUrl || ""}`,
+          ...links,
         ].join("\n"),
       };
     } catch (err) {
