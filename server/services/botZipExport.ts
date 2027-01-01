@@ -12,6 +12,7 @@ const ROOT_FILES_WHITELIST = [
   "metadata.json",
   "package.json",
   "railway.json",
+  "railpack.json",
   "server.ts",
   "tsconfig.json",
   "vite.config.ts",

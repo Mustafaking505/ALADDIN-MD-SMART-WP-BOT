@@ -904,9 +904,24 @@ export async function handleMegaHeavy40Command(
           bounty
         )}</text>
       </svg>`;
+      let imageDataUrl = await svgToJpegDataUrl(svg);
+      if (ctx.attachment?.type === "image") {
+        // Put the attached photo inside the poster frame instead of the initial letter.
+        const portrait = await sharp(Buffer.from(ctx.attachment.base64, "base64"))
+          .rotate()
+          .resize(592, 512, { fit: "cover", position: "attention" })
+          .modulate({ saturation: 0.45 })
+          .tint({ r: 196, g: 154, b: 108 })
+          .toBuffer();
+        const poster = await sharp(Buffer.from(imageDataUrl.split(",")[1], "base64"))
+          .composite([{ input: portrait, left: 184, top: 284 }])
+          .jpeg({ quality: 90 })
+          .toBuffer();
+        imageDataUrl = `data:image/jpeg;base64,${poster.toString("base64")}`;
+      }
       return {
         category: "Mega Pro",
-        imageDataUrl: await svgToJpegDataUrl(svg),
+        imageDataUrl,
         reply: `🤠 *Wanted Poster Generated*`,
       };
     }

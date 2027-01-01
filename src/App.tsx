@@ -36,6 +36,7 @@ import { WhatsAppLinkView } from "./components/WhatsAppLinkView";
 import { showSystemBarNotification, usePWA } from "./hooks/usePWA";
 import { useGlobalScroll3D } from "./utils/scroll3d";
 import type { AuthState, PublicOverview } from "./types/bot";
+import ownerCrest from "./assets/images/mustafa_owner_crest_1796843966129.jpg";
 
 type ActiveView =
   | "wa_link"
@@ -353,7 +354,7 @@ export default function App() {
 
         <div className="p-4 border-t border-white/10 flex items-center gap-3">
           <img
-            src="/src/assets/images/mustafa_owner_crest_1796843966129.jpg"
+            src={ownerCrest}
             alt="Team 7T9 Owners"
             referrerPolicy="no-referrer"
             className="w-9 h-9 rounded-xl object-cover border border-white/15 shrink-0"

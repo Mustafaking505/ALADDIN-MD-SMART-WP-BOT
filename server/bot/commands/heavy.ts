@@ -9,6 +9,10 @@ import type { CommandContext, CommandResult } from "../types.ts";
 import { checkAndConsumeAiQuota } from "../users.ts";
 
 const HEAVY_COMMANDS = new Set([
+  "md5",
+  "sha1",
+  "sha256",
+  "sha512",
   "dns",
   "ipinfo",
   "headers",
@@ -337,11 +341,13 @@ export async function handleHeavyCommand(
   }
 
   // 6. .hash <sha256|sha512|md5> <text>
-  if (ctx.command === "hash") {
-    const algoRaw = (ctx.args[0] || "").toLowerCase();
-    const algos = new Set(["sha256", "sha512", "md5", "sha1"]);
+  const algos = new Set(["sha256", "sha512", "md5", "sha1"]);
+  if (ctx.command === "hash" || algos.has(ctx.command)) {
+    // .md5 / .sha1 / .sha256 / .sha512 are shortcuts for .hash <algo>
+    const isShortcut = algos.has(ctx.command);
+    const algoRaw = isShortcut ? ctx.command : (ctx.args[0] || "").toLowerCase();
     const algo = algos.has(algoRaw) ? algoRaw : "sha256";
-    const text = algos.has(algoRaw) ? ctx.args.slice(1).join(" ") : ctx.rawArgs;
+    const text = !isShortcut && algos.has(algoRaw) ? ctx.args.slice(1).join(" ") : ctx.rawArgs;
     if (!text) {
       return {
         category: "Heavy",

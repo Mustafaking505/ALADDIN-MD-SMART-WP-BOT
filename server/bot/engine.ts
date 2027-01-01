@@ -767,7 +767,11 @@ export async function processBotMessage(
     };
   } catch (err) {
     await logError("bot_engine", err);
-    const errMsg = "⚠️ An internal error occurred while executing that command. The error has been logged.";
+    const isNetworkError =
+      err instanceof Error && (err.name === "TimeoutError" || /fetch failed|aborted/i.test(err.message));
+    const errMsg = isNetworkError
+      ? "⚠️ Website ya server se rabta nahi ho saka. Link / domain check karein aur dobara koshish karein."
+      : "⚠️ An internal error occurred while executing that command. The error has been logged.";
     return {
       handled: true,
       commandUsed: commandName,

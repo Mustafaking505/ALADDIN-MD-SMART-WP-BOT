@@ -1,3 +1,4 @@
+import { wrapWords } from "../../services/wrapText.ts";
 import crypto from "node:crypto";
 import sharp from "sharp";
 import type { CommandContext, CommandResult } from "../types.ts";
@@ -44,8 +45,10 @@ async function renderAttitudeCardPng(cfg: AttitudeCardConfig): Promise<string> {
       <rect x="28" y="28" width="968" height="484" rx="30" fill="rgba(0,0,0,0.46)" stroke="${cfg.accent}" stroke-width="4"/>
       <rect x="332" y="64" width="360" height="46" rx="23" fill="rgba(0,0,0,0.72)" stroke="${cfg.accent}" stroke-width="2"/>
       <text x="512" y="94" font-family="DejaVu Sans, Arial, sans-serif" font-size="19" font-weight="800" fill="${cfg.accent}" text-anchor="middle" letter-spacing="4">${escapeXml(cfg.badge)}</text>
-      <text x="512" y="252" font-family="DejaVu Sans, Arial, sans-serif" font-size="${cfg.headline.length > 18 ? 48 : 62}" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="4" text-anchor="middle">${escapeXml(cfg.headline)}</text>
-      <text x="512" y="330" font-family="DejaVu Sans, Arial, sans-serif" font-size="25" font-weight="700" fill="${cfg.accent}" text-anchor="middle">${escapeXml(cfg.subline)}</text>
+      <text x="512" y="252" font-family="DejaVu Sans, Arial, sans-serif" font-size="${cfg.headline.length > 18 ? 48 : 62}" font-weight="900" fill="#ffffff" text-anchor="middle">${escapeXml(cfg.headline)}</text>
+      ${wrapWords(cfg.subline, 58, 2)
+        .map((line, i) => `<text x="512" y="${320 + i * 36}" font-family="DejaVu Sans, Arial, sans-serif" font-size="25" font-weight="700" fill="${cfg.accent}" text-anchor="middle">${escapeXml(line)}</text>`)
+        .join("")}
       <line x1="140" y1="408" x2="884" y2="408" stroke="${cfg.accent}" stroke-opacity="0.45" stroke-width="2"/>
       <text x="512" y="456" font-family="DejaVu Sans, Arial, sans-serif" font-size="18" font-weight="700" fill="#cbd5e1" text-anchor="middle" letter-spacing="4">ALADDIN MD 7T9 · ATTITUDE &amp; FUN PACK</text>
     </svg>`
@@ -263,7 +266,7 @@ export async function handleAttitudeFunCommand(
     imageDataUrl = await renderAttitudeCardPng({
       badge: def.tag,
       headline: `${def.emoji} ${target.toUpperCase()}`,
-      subline: `${def.title}: ${pct}% · ${def.quote.slice(0, 48)}`,
+      subline: `${def.title}: ${pct}% · ${def.quote}`,
       accent: def.card.accent,
       bg2: def.card.bg2,
     });
