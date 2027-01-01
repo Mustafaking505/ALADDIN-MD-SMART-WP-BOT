@@ -622,6 +622,13 @@ export async function handleDownloadAndAnimeCommand(
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: `keywords=${encodeURIComponent(rawArgs.trim())}&count=5&cursor=0&HD=1`,
       });
+      // The search provider often answers with a bot-check HTML page
+      if (!res.ok || !res.headers.get("content-type")?.includes("json")) {
+        return {
+          category: "Download",
+          reply: `🔍 *TikTok Search: ${rawArgs.trim()}*\n\nhttps://www.tiktok.com/search?q=${encodeURIComponent(rawArgs.trim())}\n\n_Video download: ${prefix}tiktok <video link>_`,
+        };
+      }
       const json = (await res.json()) as { data?: { videos?: TikwmFeedItem[] } };
       const videos = json.data?.videos || [];
       if (videos.length === 0) {
