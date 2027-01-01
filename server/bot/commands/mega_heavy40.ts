@@ -607,10 +607,14 @@ export async function handleMegaHeavy40Command(
         reply: `🖥️ *Live Website Screenshot*\nUsage: \`${prefix}ssweb <https://example.com>\``,
       };
     }
-    const shotUrl = `https://image.thum.io/get/width/1280/crop/800/noanimate/${encodeURIComponent(
-      fullUrl
-    )}`;
-    const imgData = await fetchImageAsDataUrl(shotUrl);
+    // thum.io takes the target URL as-is; an encoded one is rejected with 400
+    const imgData =
+      (await fetchImageAsDataUrl(
+        `https://image.thum.io/get/width/1280/crop/800/noanimate/${new URL(fullUrl).href}`
+      )) ||
+      (await fetchImageAsDataUrl(
+        `https://s0.wp.com/mshots/v1/${encodeURIComponent(fullUrl)}?w=1280`
+      ));
     if (!imgData) {
       return {
         category: "Mega Pro",

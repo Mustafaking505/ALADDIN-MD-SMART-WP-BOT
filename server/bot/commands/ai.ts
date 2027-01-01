@@ -1,5 +1,7 @@
 import { invalidateSettingsCache, setSetting } from "../../db/client.ts";
+import { ENV } from "../../config/env.ts";
 import { generateFreeAiImage } from "../../services/freeImageGen.ts";
+import { freeTranslateText } from "../../services/freeTranslate.ts";
 import {
   formatGeminiError,
   generateAiImage,
@@ -258,6 +260,16 @@ export async function handleAiCommand(
       const [targetLang, ...rest] = ctx.rawArgs.split("|");
       const textToTranslate = rest.length > 0 ? rest.join("|").trim() : ctx.rawArgs;
       const target = rest.length > 0 ? targetLang.trim() : "English and Urdu";
+      if (!ENV.GEMINI_API_KEY) {
+        // Without a key: ".translate ur hello" and ".translate urdu | hello" both work
+        const short = ctx.rawArgs.match(
+          /^(ur|en|hi|ar|urdu|english|hindi|arabic|punjabi|pashto|sindhi)\s+([\s\S]+)/i
+        );
+        const lang = rest.length > 0 ? target : short?.[1] || "ur";
+        const source = rest.length > 0 ? textToTranslate : short?.[2] || textToTranslate;
+        const out = await freeTranslateText(source, lang);
+        return { category: "AI", reply: out.translated };
+      }
       const reply = await generateAiText(
         `Translate the following text accurately into ${target}. Preserve tone and meaning:\n\n${textToTranslate}`,
         "You are a precise multilingual translator fluent in English, Urdu, Roman Urdu, Arabic, and major world languages.",
@@ -444,7 +456,8 @@ export async function handleAiCommand(
               : `🎨 Generated image for: _${ctx.rawArgs}_ (${freeImg.provider})`,
           imageDataUrl: freeImg.dataUrl,
         };
-      } catch {
+      } catch (freeErr) {
+        if (!ENV.GEMINI_API_KEY) throw freeErr;
         const img = await generateAiImage(prompt, "1:1");
         return {
           category: "AI",

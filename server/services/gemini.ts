@@ -1,5 +1,9 @@
 import { GoogleGenAI, ThinkingLevel, type GenerateContentResponse } from "@google/genai";
-import { ENV } from "../config/env.ts";
+import { ENV, fetchWithTimeout } from "../config/env.ts";
+import {
+  freeTranslateEnglishToRomanEnglish,
+  freeTranslateRomanToEnglish,
+} from "./freeTranslate.ts";
 
 let aiClient: GoogleGenAI | null = null;
 let ttsClient: GoogleGenAI | null = null;
@@ -43,12 +47,56 @@ function getTtsAi(): GoogleGenAI {
   return ttsClient;
 }
 
+// Used when no GEMINI_API_KEY is set (text only, no image input)
+async function generateKeylessText(prompt: string, system: string): Promise<string> {
+  const res = await fetchWithTimeout("https://text.pollinations.ai/openai", {
+    method: "POST",
+    timeoutMs: 25000,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "openai",
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: prompt },
+      ],
+    }),
+  });
+  const json = res.ok
+    ? ((await res.json()) as { choices?: { message?: { content?: string } }[] })
+    : null;
+  const text = json?.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error("Free AI server is busy. Please try again in a minute.");
+  return text;
+}
+
+// Google Translate voice, used when no GEMINI_API_KEY is set. Max ~200 chars per request.
+async function generateKeylessSpeech(text: string) {
+  const lang = /[\u0600-\u06FF]/.test(text) ? "ur" : "hi";
+  const chunks = text.match(/[\s\S]{1,190}(\s|$)|[\s\S]{1,190}/g) || [];
+  const parts: Buffer[] = [];
+  for (const chunk of chunks) {
+    const res = await fetchWithTimeout(
+      `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&q=${encodeURIComponent(chunk.trim())}`,
+      { timeoutMs: 10000 }
+    );
+    if (!res.ok) throw new Error("Free voice server is busy. Please try again in a minute.");
+    parts.push(Buffer.from(await res.arrayBuffer()));
+  }
+  return {
+    audioDataUrl: `data:audio/mpeg;base64,${Buffer.concat(parts).toString("base64")}`,
+    mimeType: "audio/mpeg",
+  };
+}
+
 export async function generateAiText(
   prompt: string,
   systemInstruction: string,
   lowLatency = false,
   imageAttachment?: { base64: string; mimeType: string }
 ): Promise<string> {
+  if (!ENV.GEMINI_API_KEY && !imageAttachment) {
+    return generateKeylessText(prompt, systemInstruction);
+  }
   const ai = getAi();
   const contents = imageAttachment
     ? {
@@ -149,6 +197,7 @@ export async function generateSpeechTts(
   voiceName: "Puck" | "Charon" | "Kore" | "Fenrir" | "Zephyr" = "Kore",
   style = "Clear, warm, natural assistant voice"
 ): Promise<{ audioDataUrl: string; mimeType: string }> {
+  if (!ENV.GEMINI_API_KEY) return generateKeylessSpeech(text);
   const ttsAi = getTtsAi();
   const response = await ttsAi.models.generateContent({
     model: "gemini-3.8-flash-lite-tts",
@@ -239,6 +288,7 @@ export async function transcribeAudioStt(
 
 export async function translateRomanToEnglish(text: string): Promise<string> {
   const clean = text.trim().slice(0, 2000);
+  if (!ENV.GEMINI_API_KEY) return freeTranslateRomanToEnglish(clean);
   return generateAiText(
     `Convert the following Roman English / Roman Urdu text into clean, natural, fluent English. Preserve the exact meaning, emotion, and tone.\n\nInput:\n${clean}`,
     "You are an expert bilingual translator specializing in Roman Urdu / Roman English to natural modern English. Output ONLY the clean English translation (plus 1 short alternative phrasing only if the input is ambiguous). Do not add lecturing or extra filler.",
@@ -249,6 +299,7 @@ export async function translateRomanToEnglish(text: string): Promise<string> {
 export async function translateEnglishToRomanEnglish(text: string): Promise<string | null> {
   const clean = text.trim().slice(0, 1800);
   if (!clean) return null;
+  if (!ENV.GEMINI_API_KEY) return freeTranslateEnglishToRomanEnglish(clean);
   const out = await generateAiText(
     `Message:\n"""\n${clean}\n"""`,
     [

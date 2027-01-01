@@ -105,6 +105,6 @@ export async function generateFreeAiImage(prompt: string): Promise<{
   }
 
   throw new Error(
-    "Free AI image servers are temporarily busy. Please try again in a few seconds."
+    "Free AI image server allows 1 image every 45 seconds. Please try again in a minute."
   );
 }

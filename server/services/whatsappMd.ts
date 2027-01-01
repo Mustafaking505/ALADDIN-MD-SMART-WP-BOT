@@ -2303,32 +2303,6 @@ async function dispatchRichReply(
           ? [output.ctaButton]
           : [];
 
-      // If multiple CTA buttons (e.g. .gamehub), send rich interactive card with header image + buttons together
-      if (output.ctaButtons && output.ctaButtons.length > 0 && !output.audioDataUrl) {
-        const sentInteractive = await sendInteractiveUrlButtons(
-          ctx,
-          activeSock,
-          jid,
-          quotedMsg,
-          ctaList,
-          settings,
-          {
-            body: caption || "ALADDIN MD𝟽𝟿",
-            footer: "ᴘʀᴏᴠɪᴅᴇ ʙʏ ᴍᴜsᴛᴀғᴀ ᴋɪɴɢ",
-            headerImage: parsed.buffer,
-          }
-        );
-        if (!sentInteractive) {
-          const sentImg = await activeSock.sendMessage(
-            jid,
-            { image: parsed.buffer, caption },
-            { quoted: quotedMsg }
-          );
-          trackSentId(ctx, sentImg?.key?.id);
-        }
-        return;
-      }
-
       const sent = await activeSock.sendMessage(
         jid,
         { image: parsed.buffer, caption },
